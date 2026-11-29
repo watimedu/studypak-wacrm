@@ -2063,6 +2063,7 @@
       "viewer": "Visualizador",
       "viewerHint": "Somente leitura em todo o app",
       "owner": "Proprietário",
+      "user": "Usuário",
       "ownerHint": "Controle total da conta e do faturamento"
     },
     "whatsapp": {

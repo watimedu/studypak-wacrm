@@ -2063,6 +2063,7 @@
       "viewer": "Viewer",
       "viewerHint": "Read-only across the app",
       "owner": "Owner",
+      "user": "User",
       "ownerHint": "Full control over account and billing"
     },
     "whatsapp": {

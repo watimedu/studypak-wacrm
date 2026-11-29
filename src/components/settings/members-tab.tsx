@@ -102,11 +102,6 @@ const EDITABLE_ROLES: { value: AccountRole }[] = [
   { value: 'viewer' },
 ];
 
-// Per-role chip metadata (icon / label / colour) lives in the shared
-// ROLE_META module so this roster and the Overview identity chip can't
-// drift. The colour scale runs amber (owner — scarce, immutable) →
-// primary (admin) → muted (agent / viewer).
-
 function fmtDate(iso: string): string {
   // Match the rest of the dashboard's locale-light formatting.
   const d = new Date(iso);
@@ -471,8 +466,8 @@ export function MembersTab() {
                       <span
                         className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium ${roleMeta.className}`}
                       >
-                        <RoleIcon className="size-3.5" />
-                        {tRoles(member.role)}
+                        <RoleIcon className="size-3.5" aria-hidden="true" />
+                        {tRoles(roleMeta.label)}
                       </span>
                     )}
 
