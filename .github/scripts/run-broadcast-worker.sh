@@ -6,6 +6,7 @@ set -euo pipefail
 
 token="$({
   curl --fail --silent --show-error \
+    --retry 2 --retry-connrefused --retry-max-time 25 --max-time 10 \
     --header "Authorization: bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
     "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=studypak-broadcast-worker"
 } | jq --raw-output '.value')"
@@ -13,7 +14,7 @@ token="$({
 test -n "${token}" && test "${token}" != "null"
 
 curl --fail-with-body --silent --show-error \
-  --retry 2 \
+  --retry 2 --retry-connrefused --retry-max-time 135 --connect-timeout 10 \
   --max-time 110 \
   --header "Authorization: Bearer ${token}" \
   https://studypak.vercel.app/api/broadcasts/worker

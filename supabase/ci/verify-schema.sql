@@ -163,6 +163,12 @@ BEGIN
     RAISE EXCEPTION 'anon can execute dashboard_overview — migration 059 grants are wrong';
   END IF;
 
+  IF to_regclass('public.whatsapp_message_queue') IS NULL
+     OR to_regprocedure('public.claim_whatsapp_batch(integer,integer,uuid,uuid)') IS NULL
+     OR to_regprocedure('public.get_whatsapp_24h_usage()') IS NULL THEN
+    RAISE EXCEPTION 'the WhatsApp queue or daily cap did not apply';
+  END IF;
+
   RAISE NOTICE 'schema verification passed';
 END
 $$;
