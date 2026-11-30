@@ -122,8 +122,10 @@ BEGIN
     END;
     RESET ROLE;
 
-    -- Model the Storage API removing the test fixture before retrying.
+    -- Model the Storage API's transaction-local deletion of the fixtures.
+    PERFORM set_config('storage.allow_delete_query', 'true', true);
     DELETE FROM storage.objects WHERE name IN (v_file, v_avatar, v_legacy_file);
+    PERFORM set_config('storage.allow_delete_query', 'false', true);
     IF public.delete_suspended_college(v_college, v_admin, 'Delete Me')->>'status' <> 'deleted' THEN
       RAISE EXCEPTION 'The college could not finish deleting after its file was removed';
     END IF;
