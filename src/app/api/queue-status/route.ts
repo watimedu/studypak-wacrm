@@ -3,6 +3,7 @@ import { NextResponse } from 'next/server';
 import { requireRole, toErrorResponse } from '@/lib/auth/account';
 import { supabaseServiceRole } from '@/lib/supabase/admin';
 import { isSendingPaused } from '@/lib/whatsapp/broadcast-queue';
+import { getWhatsAppDailyUsage } from '@/lib/whatsapp/broadcast-daily-cap';
 import { POST as nudgeQueue } from '@/app/api/whatsapp/broadcast/[id]/queue/route';
 import { POST as retryQueue } from '@/app/api/whatsapp/broadcast/[id]/resume/route';
 
@@ -52,6 +53,7 @@ export async function GET(request: Request) {
       delayed,
       recent,
       sender,
+      dailyUsage,
     ] = await Promise.all([
       queueCount().eq('status', 'pending'),
       queueCount().eq('status', 'processing'),
@@ -83,6 +85,7 @@ export async function GET(request: Request) {
         .eq('account_id', accountId)
         .gt('cooldown_until', now)
         .maybeSingle(),
+      getWhatsAppDailyUsage(admin),
     ]);
     for (const result of [
       pending,
@@ -127,6 +130,7 @@ export async function GET(request: Request) {
         nextResumeAt,
         rateLimitCode: cooldown ? (sender.data?.rate_limit_code ?? null) : null,
         rateLimitedFailed: rateLimitedFailed.count ?? 0,
+        dailyUsage,
         recentErrors: recent.data ?? [],
       },
       { headers: { 'Cache-Control': 'no-store' } }

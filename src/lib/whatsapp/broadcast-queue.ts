@@ -36,11 +36,10 @@ import { decrypt } from '@/lib/whatsapp/encryption';
 import { MetaApiError, sendTemplateMessage } from '@/lib/whatsapp/meta-api';
 import { RATE_LIMIT_CODES, TEMPORARY_CODES } from '@/lib/whatsapp/meta-error-explain';
 import {
-  isRecipientNotAllowedError,
   isValidE164,
-  phoneVariants,
   sanitizePhoneForMeta,
 } from '@/lib/whatsapp/phone-utils';
+import { getDailyMessageCap } from '@/lib/whatsapp/broadcast-daily-cap';
 import { resolveTemplateRow } from '@/lib/whatsapp/template-body';
 import type { SendTimeParams } from '@/lib/whatsapp/template-send-builder';
 import { finalizeBroadcastStatus } from '@/lib/whatsapp/broadcast-core';
@@ -230,10 +229,12 @@ export async function drainBroadcast(
     let lastRenew = now();
     if (now() < deadlineMs) {
       const { data: claims, error: claimError } = await db.rpc('claim_whatsapp_batch', {
-        batch_limit: deps.batchSize ?? QUEUE_BATCH_SIZE, p_broadcast_id: broadcastId, p_claim_token: senderToken,
+        batch_limit: deps.batchSize ?? QUEUE_BATCH_SIZE, daily_cap: getDailyMessageCap(),
+        p_broadcast_id: broadcastId, p_claim_token: senderToken,
       });
       if (claimError) throw new Error(`batch claim failed: ${claimError.message}`);
-      const ids = ((claims ?? []) as { id: string }[]).map((row) => row.id);
+      const claimed = (claims ?? []) as { id: string; phone: string }[];
+      const ids = claimed.map((row) => row.id);
       result.claimed = ids.length;
       const recipientsById = new Map<string, QueueRow>();
       if (ids.length > 0) {
@@ -243,8 +244,9 @@ export async function drainBroadcast(
         if (rowsErr) throw new Error(`recipient load failed: ${rowsErr.message}`);
         for (const row of (rows ?? []) as QueueRow[]) recipientsById.set(row.id, row);
       }
-      const page = ids.map((id) => recipientsById.get(id)).filter((row): row is QueueRow => Boolean(row));
-      for (const row of page) {
+      for (const claim of claimed) {
+        const row = recipientsById.get(claim.id);
+        if (!row) continue;
         if (now() >= deadlineMs || isSendingPaused()) break;
         if (now() - lastRenew > LEASE_RENEW_MS) {
           await setLease(db, broadcastId, new Date(now()).toISOString());
@@ -252,6 +254,9 @@ export async function drainBroadcast(
         }
 
         const phone = rowPhone(row);
+        // A contact can change between claiming the batch and loading it.
+        // The next batch can reserve the new number after this lease ends.
+        if (phone !== claim.phone) continue;
         if (!isValidE164(phone)) {
           if (await updateRecipient(db, row.id, { status: 'failed', error_message: 'No valid phone number on contact',
             next_attempt_at: null, queue_rate_limited: false, queue_error_at: new Date(now()).toISOString() })) result.failed++;
@@ -275,12 +280,16 @@ export async function drainBroadcast(
 
         if (now() >= deadlineMs) break;
         const attempt = (row.attempt_count ?? 0) + 1;
-        // An opt-out trigger can cancel the row after the consent read.
-        if (!await updateRecipient(db, row.id, {
-          attempt_started_at: new Date(now()).toISOString(), attempt_count: attempt,
-        })) continue;
+        const { data: started, error: startError } = await db.rpc('begin_whatsapp_queue_send', {
+          p_recipient_id: row.id, p_claim_token: senderToken, p_phone: phone,
+        });
+        if (startError) throw new Error(`recipient attempt reservation failed: ${startError.message}`);
+        if (!started) continue;
         if (now() >= deadlineMs) {
           await updateRecipient(db, row.id, { attempt_started_at: null, attempt_count: attempt - 1 });
+          const { error } = await db.from('whatsapp_queue_daily_usage').delete()
+            .eq('recipient_id', row.id).eq('claim_token', senderToken);
+          if (error) throw new Error(`unused quota release failed: ${error.message}`);
           break;
         }
 
@@ -290,32 +299,30 @@ export async function drainBroadcast(
         let messageId: string | null = null;
         let lastErr: unknown = null;
         const signal = AbortSignal.timeout(Math.max(1, Math.min(META_REQUEST_TIMEOUT_MS, deadlineMs - now())));
-        for (const variant of phoneVariants(phone)) {
-          try {
-            const res = await send({
-              phoneNumberId: config.phone_number_id,
-              accessToken,
-              to: variant,
-              templateName: broadcast.template_name,
-              language: resolved.language,
-              template: resolved.row ?? undefined,
-              params,
-              messageParams,
-              signal,
-            });
-            messageId = res.messageId;
-            lastErr = null;
-            break;
-          } catch (err) {
-            lastErr = err;
-            const msg = err instanceof Error ? err.message : String(err);
-            if (!isRecipientNotAllowedError(msg)) break;
-          }
+        try {
+          const res = await send({
+            phoneNumberId: config.phone_number_id,
+            accessToken,
+            to: phone,
+            templateName: broadcast.template_name,
+            language: resolved.language,
+            template: resolved.row ?? undefined,
+            params,
+            messageParams,
+            signal,
+          });
+          messageId = res.messageId;
+        } catch (err) {
+          lastErr = err;
         }
 
         if (messageId) {
+          const sentAt = new Date(now()).toISOString();
+          const { error } = await db.from('whatsapp_queue_daily_usage').update({ used_at: sentAt })
+            .eq('recipient_id', row.id).eq('claim_token', senderToken);
+          if (error) console.error('[broadcast-queue] usage confirmation failed:', error.message);
           await updateRecipient(db, row.id, {
-            status: 'sent', sent_at: new Date(now()).toISOString(), whatsapp_message_id: messageId,
+            status: 'sent', sent_at: sentAt, whatsapp_message_id: messageId,
             error_message: null, attempt_started_at: null, next_attempt_at: null,
             queue_rate_limited: false, queue_error_at: null,
           });
@@ -356,6 +363,13 @@ export async function drainBroadcast(
               queue_rate_limited: rateLimited, queue_error_at: errorAt,
             });
             result.failed++;
+          }
+          // Definitive Meta rejections did not reach a recipient. An
+          // interrupted request or server error can still have reached Meta.
+          if (!signal.aborted && lastErr instanceof MetaApiError && lastErr.httpStatus >= 400 && lastErr.httpStatus < 500) {
+            const { error } = await db.from('whatsapp_queue_daily_usage').delete()
+              .eq('recipient_id', row.id).eq('claim_token', senderToken);
+            if (error) throw new Error(`rejected message quota release failed: ${error.message}`);
           }
           if (rateLimited) break;
         }

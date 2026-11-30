@@ -19,6 +19,7 @@ import { NextResponse } from 'next/server';
 import { supabaseServiceRole } from '@/lib/supabase/admin';
 import { verifyGithubActionsToken } from '@/lib/github-actions-oidc';
 import { runQueueTick } from '@/lib/whatsapp/broadcast-queue';
+import { getWhatsAppDailyUsage } from '@/lib/whatsapp/broadcast-daily-cap';
 import { pruneExpiredPendingMessageStatuses } from '@/lib/whatsapp/message-status-sync';
 
 export const maxDuration = 120;
@@ -58,12 +59,23 @@ export async function GET(request: Request) {
       pruneExpiredPendingMessageStatuses(db),
     ]);
     const worked = results.filter((r) => !r.skipped);
+    const dailyUsage = await getWhatsAppDailyUsage(db);
+    const dailyCapReached = dailyUsage.remaining === 0;
+    const claimedWork = worked.some((r) => r.claimed > 0);
     return NextResponse.json({
       broadcasts: results.length,
       sent: worked.reduce((n, r) => n + r.sent, 0),
       failed: worked.reduce((n, r) => n + r.failed, 0),
       retrying: worked.reduce((n, r) => n + r.retrying, 0),
       recoveredInterrupted: worked.reduce((n, r) => n + r.recoveredInterrupted, 0),
+      dailyCapReached,
+      used24h: dailyUsage.used,
+      dailyCap: dailyUsage.cap,
+      ...(!claimedWork ? {
+        message: dailyCapReached
+          ? `Rolling 24-hour cap (${dailyUsage.cap}) reached. Queued messages will resume as slots open.`
+          : 'No messages were claimed this tick.',
+      } : {}),
       results,
     });
   } catch (err) {

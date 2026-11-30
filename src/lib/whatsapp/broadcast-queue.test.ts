@@ -36,9 +36,27 @@ function fakeDb(tables: Record<string, Row[]>) {
   const db = {
     rpc(name: string, args: Record<string, unknown>) {
       if (name === 'claim_whatsapp_batch') {
+        const used = new Set((tables.whatsapp_queue_daily_usage ?? [])
+          .filter((row) => Date.parse(String(row.used_at)) > now() - 86_400_000)
+          .map((row) => row.phone)).size;
         const due = (tables.broadcast_recipients ?? []).filter((row) => row.broadcast_id === args.p_broadcast_id &&
           row.status === 'pending' && (row.next_attempt_at == null || Date.parse(String(row.next_attempt_at)) <= now()));
-        return Promise.resolve({ data: due.slice(0, Number(args.batch_limit)), error: null });
+        const slots = Math.max(0, Number(args.daily_cap) - used);
+        return Promise.resolve({ data: due.slice(0, Math.min(Number(args.batch_limit), slots)).map((row) => ({
+          id: row.id, phone: tables.contacts?.find((c) => c.id === row.contact_id)?.phone_normalized ?? '',
+        })), error: null });
+      }
+      if (name === 'begin_whatsapp_queue_send') {
+        const row = tables.broadcast_recipients?.find((row) => row.id === args.p_recipient_id && row.status === 'pending');
+        if (row) {
+          row.attempt_started_at = new Date(now()).toISOString();
+          row.attempt_count = Number(row.attempt_count) + 1;
+          (tables.whatsapp_queue_daily_usage ??= []).push({
+            recipient_id: row.id, claim_token: args.p_claim_token, phone: args.p_phone,
+            used_at: new Date(now()).toISOString(),
+          });
+        }
+        return Promise.resolve({ data: Boolean(row), error: null });
       }
       if (name !== 'claim_broadcast_queue_sender') throw new Error(`Unsupported RPC: ${name}`);
       const senders = (tables.broadcast_queue_senders ??= []);
@@ -55,7 +73,7 @@ function fakeDb(tables: Record<string, Row[]>) {
     },
     from(table: string) {
       const filters: ((r: Row) => boolean)[] = [];
-      let mode: 'select' | 'update' = 'select';
+      let mode: 'select' | 'update' | 'delete' = 'select';
       let payload: Row = {};
       let cols = '*';
       let head = false;
@@ -75,6 +93,10 @@ function fakeDb(tables: Record<string, Row[]>) {
           for (const r of matched) Object.assign(r, payload);
           return { data: returning ? matched.map((r) => ({ ...r })) : null, error: null };
         }
+        if (mode === 'delete') {
+          tables[table] = rowsOf().filter((r) => !matched.includes(r));
+          return { data: null, error: null };
+        }
         for (const o of [...orders].reverse()) matched = [...matched].sort((a, b) => cmp(a[o], b[o]));
         const total = matched.length;
         if (head) return { data: null, count: total, error: null };
@@ -87,6 +109,7 @@ function fakeDb(tables: Record<string, Row[]>) {
           return b;
         },
         update(p: Row) { mode = 'update'; payload = p; return b; },
+        delete() { mode = 'delete'; return b; },
         eq(c: string, v: unknown) { filters.push((r) => r[c] === v); return b; },
         in(c: string, vs: unknown[]) { const s = new Set(vs); filters.push((r) => s.has(r[c])); return b; },
         not(c: string, op: string, v: unknown) {
@@ -141,9 +164,21 @@ function world(opts: { recipients?: Partial<Row>[]; consent?: string; lockedAt?:
 const metaErr = (code: number, httpStatus = 400) => new MetaApiError(`meta ${code}`, { code, httpStatus });
 
 beforeEach(() => { clock = T0; sleep.mockClear(); delete process.env.BROADCAST_SENDING_PAUSED; });
-afterEach(() => { delete process.env.BROADCAST_MESSAGES_PER_SECOND; });
+afterEach(() => { delete process.env.BROADCAST_MESSAGES_PER_SECOND; vi.unstubAllEnvs(); });
 
 describe('drainBroadcast', () => {
+  it('waits for a rolling slot and resumes without manual action', async () => {
+    vi.stubEnv('DAILY_MESSAGE_CAP', '1');
+    const { db, tables } = world();
+    const send = vi.fn(async () => ({ messageId: `wamid.${send.mock.calls.length}` }));
+
+    expect(await drainBroadcast(db, 'b1', clock + 60_000, { send, sleep, now })).toMatchObject({ sent: 1, remaining: 1 });
+    expect(await drainBroadcast(db, 'b1', clock + 60_000, { send, sleep, now })).toMatchObject({ sent: 0, remaining: 1 });
+    expect(tables.broadcast_recipients[1].status).toBe('pending');
+    clock = T0 + 86_400_000;
+    expect(await drainBroadcast(db, 'b1', clock + 60_000, { send, sleep, now })).toMatchObject({ sent: 1, finished: true });
+  });
+
   it('sends an image-header template to every recipient with the one stored image', async () => {
     const image = 'https://store.example/chat-media/acc/template-headers/mbbs.png';
     templateBody.resolveTemplateRow.mockResolvedValueOnce({
@@ -225,6 +260,7 @@ describe('drainBroadcast', () => {
     const { db, tables } = world({ recipients: [{}] });
     await drainBroadcast(db, 'b1', T0 + 60_000, { send: async () => { throw new TypeError('fetch failed'); }, sleep, now });
     expect(tables.broadcast_recipients[0].status).toBe('pending');
+    expect(tables.whatsapp_queue_daily_usage).toHaveLength(1);
   });
 
   it('fails a permanent Meta error immediately with Meta\'s message', async () => {
@@ -245,6 +281,7 @@ describe('drainBroadcast', () => {
     expect(tables.broadcast_queue_senders[0]).toMatchObject({
       cooldown_until: new Date(T0 + 15 * 60_000).toISOString(), rate_limit_code: 130429,
     });
+    expect(tables.whatsapp_queue_daily_usage).toHaveLength(0);
   });
 
   it.each([131048, 130429, 80007])('holds all campaigns on the same sender after Meta %i', async (code) => {

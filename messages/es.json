@@ -1073,6 +1073,8 @@
       "sent": "Enviados",
       "failed": "Fallidos",
       "skipped_opt_out": "Dado de baja",
+      "dailyQuota": "Cuota de 24 horas: {used} / {cap}",
+      "dailyQuotaReached": "Se alcanzó el límite de 24 horas móviles. Los mensajes en cola se reanudarán cuando haya cupo.",
       "paused": "El envío está en pausa.",
       "cooldown": "Límite de Meta ({code}). Próximo envío permitido a las {date}.",
       "nextRetry": "Próximo reintento a las {date}.",

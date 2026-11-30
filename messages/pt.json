@@ -1073,6 +1073,8 @@
       "sent": "Enviadas",
       "failed": "Falhas",
       "skipped_opt_out": "Descadastrados",
+      "dailyQuota": "Cota da fila em 24h: {used} / {cap}",
+      "dailyQuotaReached": "O limite móvel de 24 horas foi atingido. As mensagens na fila serão retomadas quando houver vagas.",
       "paused": "Os envios estão pausados.",
       "cooldown": "Limite da Meta ({code}). Próximo envio permitido em {date}.",
       "nextRetry": "Próxima tentativa em {date}.",

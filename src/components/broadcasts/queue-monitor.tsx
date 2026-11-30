@@ -14,6 +14,7 @@ interface QueueStatus {
   nextResumeAt: string | null;
   rateLimitCode: number | null;
   rateLimitedFailed: number;
+  dailyUsage?: { used: number; cap: number; remaining: number };
   recentErrors: {
     id: string;
     error_message: string;
@@ -78,6 +79,7 @@ export function QueueMonitor({
       })
     : null;
   const cooldown = status?.isDelayedByRateLimit && retryTime;
+  const dailyUsage = status?.dailyUsage;
 
   return (
     <section
@@ -86,6 +88,11 @@ export function QueueMonitor({
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-foreground text-sm font-semibold">{t('title')}</h2>
+        {dailyUsage && (
+          <span className="rounded-full border border-indigo-500/25 bg-indigo-500/10 px-2.5 py-1 text-xs font-medium text-indigo-700 dark:text-indigo-300">
+            {t('dailyQuota', { used: dailyUsage.used, cap: dailyUsage.cap })}
+          </span>
+        )}
         {onRetryRateLimited && !!status?.rateLimitedFailed && (
           <Button
             variant="outline"
@@ -139,6 +146,10 @@ export function QueueMonitor({
                 date: retryTime,
                 code: status.rateLimitCode ?? '—',
               })}
+            </p>
+          ) : dailyUsage?.remaining === 0 && status.counts.pending > 0 ? (
+            <p role="status" className="text-muted-foreground text-sm">
+              {t('dailyQuotaReached')}
             </p>
           ) : retryTime ? (
             <p className="text-muted-foreground text-sm">

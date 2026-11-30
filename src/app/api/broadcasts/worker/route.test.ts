@@ -4,6 +4,7 @@ const h = vi.hoisted(() => ({
   runQueueTick: vi.fn(),
   verifyGithubActionsToken: vi.fn(),
   pruneExpiredPendingMessageStatuses: vi.fn(),
+  getWhatsAppDailyUsage: vi.fn(),
 }));
 
 vi.mock('@/lib/supabase/admin', () => ({
@@ -12,6 +13,10 @@ vi.mock('@/lib/supabase/admin', () => ({
 
 vi.mock('@/lib/whatsapp/broadcast-queue', () => ({
   runQueueTick: h.runQueueTick,
+}));
+
+vi.mock('@/lib/whatsapp/broadcast-daily-cap', () => ({
+  getWhatsAppDailyUsage: h.getWhatsAppDailyUsage,
 }));
 
 vi.mock('@/lib/whatsapp/message-status-sync', () => ({
@@ -35,6 +40,8 @@ beforeEach(() => {
   h.verifyGithubActionsToken.mockReset();
   h.verifyGithubActionsToken.mockResolvedValue(false);
   h.pruneExpiredPendingMessageStatuses.mockReset();
+  h.getWhatsAppDailyUsage.mockReset();
+  h.getWhatsAppDailyUsage.mockResolvedValue({ used: 0, cap: 240, remaining: 240 });
 });
 
 afterEach(() => {
@@ -90,5 +97,15 @@ describe('GET /api/broadcasts/worker authentication', () => {
 
   it('reports a missing scheduler configuration', async () => {
     expect((await GET(new Request('http://x'))).status).toBe(503);
+  });
+
+  it('reports that quota is full when a tick cannot claim work', async () => {
+    process.env.CRON_SECRET = 'vercel-secret';
+    h.getWhatsAppDailyUsage.mockResolvedValue({ used: 240, cap: 240, remaining: 0 });
+    const response = await GET(new Request('http://x', {
+      headers: { authorization: 'Bearer vercel-secret' },
+    }));
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({ dailyCapReached: true, used24h: 240, dailyCap: 240 });
   });
 });
