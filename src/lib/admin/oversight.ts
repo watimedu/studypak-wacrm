@@ -48,6 +48,7 @@ export function mergeCollegeActivity(
 export interface BroadcastRow {
   id: string;
   account_id: string;
+  user_id: string;
   name: string;
   template_name: string | null;
   status: string;
@@ -65,6 +66,7 @@ export interface AdminBroadcast {
   id: string;
   college: CollegeRef;
   name: string;
+  creatorName: string | null;
   templateName: string | null;
   status: string;
   createdAt: string;
@@ -82,6 +84,7 @@ export interface AdminBroadcast {
 export function toAdminBroadcast(
   row: BroadcastRow,
   colleges: Map<string, CollegeRef & { ratePkr: number | null }>,
+  creatorNames: Map<string, string>,
 ): AdminBroadcast {
   const college = colleges.get(row.account_id);
   const sent = row.sent_count ?? 0;
@@ -90,6 +93,7 @@ export function toAdminBroadcast(
     id: row.id,
     college: { id: row.account_id, name: college?.name ?? '—' },
     name: row.name,
+    creatorName: creatorNames.get(row.user_id)?.trim() || null,
     templateName: row.template_name,
     status: row.status,
     createdAt: row.created_at,

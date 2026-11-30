@@ -48,20 +48,21 @@ describe('mergeCollegeActivity', () => {
 
 describe('toAdminBroadcast', () => {
   const row: BroadcastRow = {
-    id: 'b1', account_id: WATIM.id, name: 'Admissions open', template_name: 'admissions_2026',
+    id: 'b1', account_id: WATIM.id, user_id: 'u1', name: 'Admissions open', template_name: 'admissions_2026',
     status: 'sent', total_recipients: 100, sent_count: 98, delivered_count: 95, read_count: 80,
     replied_count: 4, failed_count: 2, created_at: '2026-10-22T10:00:00Z', scheduled_at: null,
   };
 
   it('names the college and estimates cost from messages sent', () => {
-    const b = toAdminBroadcast(row, new Map([[WATIM.id, { ...WATIM, ratePkr: 2.5 }]]));
+    const b = toAdminBroadcast(row, new Map([[WATIM.id, { ...WATIM, ratePkr: 2.5 }]]), new Map([['u1', 'Creator']]));
     expect(b.college).toEqual(WATIM);
+    expect(b.creatorName).toBe('Creator');
     expect(b.sent).toBe(98);
     expect(b.estimatedCostPkr).toBe(245);
   });
 
   it('leaves the cost empty when the college has no rate, and tolerates null counts', () => {
-    const b = toAdminBroadcast({ ...row, sent_count: null }, new Map([[WATIM.id, { ...WATIM, ratePkr: null }]]));
+    const b = toAdminBroadcast({ ...row, sent_count: null }, new Map([[WATIM.id, { ...WATIM, ratePkr: null }]]), new Map());
     expect(b.sent).toBe(0);
     expect(b.estimatedCostPkr).toBeNull();
   });

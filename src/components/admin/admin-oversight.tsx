@@ -1,14 +1,13 @@
 'use client';
 
 // Platform-admin oversight: every college's campaigns and recent
-// activity, alongside college management on /admin. Read-only; data
-// comes from /api/admin/broadcasts and /api/admin/activity, which use
+// activity, alongside college management on /admin. The routes use
 // the service-role client behind requirePlatformAdmin().
 
-import { useCallback, useEffect, useState } from 'react';
-import type { ComponentType } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { ComponentType, ReactNode } from 'react';
 import { toast } from 'sonner';
-import { Activity, Briefcase, Loader2, MessageSquare, Radio, RefreshCw, UserPlus, Zap } from 'lucide-react';
+import { Activity, Briefcase, ChevronDown, Loader2, MessageSquare, Pause, Play, Radio, RefreshCw, Trash2, UserPlus, XCircle, Zap } from 'lucide-react';
 import { useFormatter, useTranslations } from 'next-intl';
 
 import { Badge } from '@/components/ui/badge';
@@ -23,6 +22,13 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
+import {
   Table,
   TableBody,
   TableCell,
@@ -32,8 +38,10 @@ import {
 } from '@/components/ui/table';
 import type { AdminActivityItem, AdminBroadcast, CollegeRef } from '@/lib/admin/oversight';
 import type { ActivityKind } from '@/lib/dashboard/types';
+import { broadcastStatusConfig, getBroadcastStatus } from '@/lib/broadcast-status';
+import type { BroadcastDeliveryAction } from '@/lib/whatsapp/broadcast-delivery-control';
 
-const BROADCAST_STATUSES = new Set(['draft', 'scheduled', 'sending', 'sent', 'failed']);
+const BROADCAST_REFRESH_MS = 10_000;
 
 const KIND_ICON: Record<ActivityKind, ComponentType<{ className?: string }>> = {
   message: MessageSquare,
@@ -49,36 +57,67 @@ async function readError(res: Response, fallback: string): Promise<string> {
 }
 
 /** Fetch `/api/admin/<path>?college=` and re-fetch when the filter changes. */
-function useAdminList<T>(path: string, key: string, collegeId: string) {
+function useAdminList<T>(path: string, key: string, collegeId: string, {
+  openOnly = false, refreshMs = 0,
+}: { openOnly?: boolean; refreshMs?: number } = {}) {
   const t = useTranslations('Admin');
-  // Tagged with the filter it was loaded for, so switching college shows
-  // the spinner instead of the previous college's rows.
-  const [result, setResult] = useState<{ collegeId: string; items: T[] } | null>(null);
+  const params = new URLSearchParams();
+  if (collegeId) params.set('college', collegeId);
+  if (openOnly) params.set('delivery', 'open');
+  const url = `/api/admin/${path}?${params.toString()}`;
+  const [result, setResult] = useState<{ url: string; items: T[] } | null>(null);
   const [loading, setLoading] = useState(false);
+  const currentRequest = useRef<AbortController | null>(null);
 
-  const load = useCallback(async () => {
-    setLoading(true);
+  const load = useCallback(async (background = false) => {
+    if (background && currentRequest.current) return;
+    currentRequest.current?.abort();
+    const controller = new AbortController();
+    currentRequest.current = controller;
+    if (!background) setLoading(true);
     try {
-      const qs = collegeId ? `?college=${encodeURIComponent(collegeId)}` : '';
-      const res = await fetch(`/api/admin/${path}${qs}`, { cache: 'no-store' });
+      const res = await fetch(url, { cache: 'no-store', signal: controller.signal });
       if (!res.ok) {
-        toast.error(await readError(res, t('listLoadFailed')));
+        if (!background) {
+          const message = await readError(res, t('listLoadFailed'));
+          if (!controller.signal.aborted) toast.error(message);
+        }
         return;
       }
       const body = (await res.json()) as Record<string, T[]>;
-      setResult({ collegeId, items: body[key] ?? [] });
+      if (!controller.signal.aborted) setResult({ url, items: body[key] ?? [] });
     } catch {
-      toast.error(t('networkError'));
+      if (!background && !controller.signal.aborted) toast.error(t('networkError'));
     } finally {
-      setLoading(false);
+      if (currentRequest.current === controller) {
+        currentRequest.current = null;
+        if (!background) setLoading(false);
+      }
     }
-  }, [path, key, collegeId, t]);
+  }, [url, key, t]);
 
   useEffect(() => {
     void load();
+    return () => {
+      currentRequest.current?.abort();
+      currentRequest.current = null;
+    };
   }, [load]);
 
-  const data = result?.collegeId === collegeId ? result.items : null;
+  useEffect(() => {
+    if (!refreshMs) return;
+    function refreshVisible() {
+      if (document.visibilityState === 'visible') void load(true);
+    }
+    const timer = setInterval(refreshVisible, refreshMs);
+    document.addEventListener('visibilitychange', refreshVisible);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', refreshVisible);
+    };
+  }, [load, refreshMs]);
+
+  const data = result?.url === url ? result.items : null;
   return { data, loading, load };
 }
 
@@ -90,6 +129,8 @@ function Toolbar({
   onCollegeChange,
   loading,
   onRefresh,
+  disabled,
+  children,
 }: {
   title: string;
   description: string;
@@ -98,6 +139,8 @@ function Toolbar({
   onCollegeChange: (id: string) => void;
   loading: boolean;
   onRefresh: () => void;
+  disabled?: boolean;
+  children?: ReactNode;
 }) {
   const t = useTranslations('Admin');
   return (
@@ -106,11 +149,12 @@ function Toolbar({
         <h2 className="text-lg font-semibold text-foreground">{title}</h2>
         <p className="mt-1 text-sm text-muted-foreground">{description}</p>
       </div>
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         <select
           aria-label={t('filterCollege')}
           className="h-9 rounded-md border border-input bg-background px-3 text-sm text-foreground"
           value={collegeId}
+          disabled={disabled}
           onChange={(e) => onCollegeChange(e.target.value)}
         >
           <option value="">{t('allColleges')}</option>
@@ -118,7 +162,8 @@ function Toolbar({
             <option key={c.id} value={c.id}>{c.name}</option>
           ))}
         </select>
-        <Button variant="outline" onClick={onRefresh} disabled={loading}>
+        {children}
+        <Button variant="outline" onClick={onRefresh} disabled={loading || disabled}>
           <RefreshCw className={loading ? 'h-4 w-4 animate-spin' : 'h-4 w-4'} />
           {t('refresh')}
         </Button>
@@ -146,14 +191,39 @@ export function BroadcastsOverview({
 }) {
   const t = useTranslations('Admin');
   const tb = useTranslations('Broadcasts');
+  const controls = useTranslations('Broadcasts.detail.controls');
   const format = useFormatter();
-  const { data, loading, load } = useAdminList<AdminBroadcast>('broadcasts', 'broadcasts', collegeId);
+  const [openOnly, setOpenOnly] = useState(false);
+  const { data, loading, load } = useAdminList<AdminBroadcast>('broadcasts', 'broadcasts', collegeId, {
+    openOnly, refreshMs: BROADCAST_REFRESH_MS,
+  });
   const [failuresFor, setFailuresFor] = useState<AdminBroadcast | null>(null);
+  const [confirmation, setConfirmation] = useState<{ broadcast: AdminBroadcast; action: 'cancel' | 'delete' } | null>(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
 
   const num = (n: number) => format.number(n);
   const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const dateTime = (value: string) =>
     format.dateTime(new Date(value), { dateStyle: 'medium', timeStyle: 'short', timeZone });
+
+  async function runAction(broadcast: AdminBroadcast, action: BroadcastDeliveryAction) {
+    setBusyId(broadcast.id);
+    try {
+      const response = await fetch(`/api/admin/broadcasts/${broadcast.id}/control`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'StudyPak' },
+        body: JSON.stringify({ action }),
+      });
+      if (!response.ok) throw new Error(await readError(response, t('networkError')));
+      toast.success(action === 'delete' ? tb('detail.toastDeleted') : controls(`success.${action}`));
+    } catch (error) {
+      toast.error(controls('failed', { error: error instanceof Error ? error.message : t('networkError') }));
+    } finally {
+      setConfirmation(null);
+      await load();
+      setBusyId(null);
+    }
+  }
 
   return (
     <div className="space-y-4">
@@ -164,8 +234,20 @@ export function BroadcastsOverview({
         collegeId={collegeId}
         onCollegeChange={onCollegeChange}
         loading={loading}
+        disabled={busyId !== null}
         onRefresh={() => void load()}
-      />
+      >
+        <select
+          aria-label={t('filterDelivery')}
+          className="h-9 rounded-md border border-input bg-background px-3 text-sm text-foreground"
+          value={openOnly ? 'open' : 'all'}
+          onChange={(event) => setOpenOnly(event.target.value === 'open')}
+          disabled={busyId !== null}
+        >
+          <option value="all">{t('allCampaigns')}</option>
+          <option value="open">{t('openCampaigns')}</option>
+        </select>
+      </Toolbar>
       <Card className="border-border bg-card">
         <CardContent className="p-0">
           {data === null ? (
@@ -189,6 +271,7 @@ export function BroadcastsOverview({
                     <TableHead className="text-right">{t('colCost')}</TableHead>
                     <TableHead>{t('colCreated')}</TableHead>
                     <TableHead>{t('colScheduledSend')}</TableHead>
+                    <TableHead className="sticky right-0 z-10 bg-card text-right">{t('colActions')}</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -197,11 +280,12 @@ export function BroadcastsOverview({
                       <TableCell>
                         <div className="font-medium text-foreground">{b.name}</div>
                         <div className="text-xs text-muted-foreground">{b.templateName ?? '—'}</div>
+                        {b.creatorName && <div className="text-xs text-muted-foreground">{t('campaignCreator', { name: b.creatorName })}</div>}
                       </TableCell>
                       <TableCell className="text-sm">{b.college.name}</TableCell>
                       <TableCell>
-                        <Badge variant={b.status === 'failed' ? 'destructive' : b.status === 'sent' ? 'default' : 'secondary'}>
-                          {tb(`status.${BROADCAST_STATUSES.has(b.status) ? b.status : 'unknown'}`)}
+                        <Badge variant="outline" className={getBroadcastStatus(b.status).classes}>
+                          {tb(`status.${Object.hasOwn(broadcastStatusConfig, b.status) ? b.status : 'unknown'}`)}
                         </Badge>
                       </TableCell>
                       <TableCell className="text-right tabular-nums">{num(b.recipients)}</TableCell>
@@ -232,6 +316,31 @@ export function BroadcastsOverview({
                       <TableCell className="whitespace-nowrap text-sm text-muted-foreground">
                         {b.scheduledAt ? dateTime(b.scheduledAt) : '—'}
                       </TableCell>
+                      <TableCell className="sticky right-0 bg-card text-right">
+                        <DropdownMenu>
+                          <DropdownMenuTrigger render={<Button variant="outline" size="sm" disabled={busyId !== null} aria-label={t('campaignActionsFor', { campaign: b.name })} />}>
+                            {busyId === b.id ? <Loader2 className="animate-spin" /> : <ChevronDown />}
+                            {t('colActions')}
+                          </DropdownMenuTrigger>
+                          <DropdownMenuContent align="end" className="w-max min-w-40">
+                            {b.status === 'sending' && (
+                              <DropdownMenuItem onClick={() => void runAction(b, 'pause')}><Pause />{controls('pause')}</DropdownMenuItem>
+                            )}
+                            {b.status === 'paused' && (
+                              <DropdownMenuItem onClick={() => void runAction(b, 'resume')}><Play />{controls('resume')}</DropdownMenuItem>
+                            )}
+                            {(b.status === 'sending' || b.status === 'paused') && (
+                              <>
+                                <DropdownMenuItem onClick={() => setConfirmation({ broadcast: b, action: 'cancel' })}><XCircle />{controls('cancel')}</DropdownMenuItem>
+                                <DropdownMenuSeparator />
+                              </>
+                            )}
+                            <DropdownMenuItem variant="destructive" onClick={() => setConfirmation({ broadcast: b, action: 'delete' })}>
+                              <Trash2 />{tb('detail.delete')}
+                            </DropdownMenuItem>
+                          </DropdownMenuContent>
+                        </DropdownMenu>
+                      </TableCell>
                     </TableRow>
                   ))}
                 </TableBody>
@@ -242,6 +351,28 @@ export function BroadcastsOverview({
       </Card>
       <p className="text-xs text-muted-foreground">{t('costHint')}</p>
       <FailuresDialog broadcast={failuresFor} onClose={() => setFailuresFor(null)} />
+      <Dialog open={confirmation !== null} onOpenChange={(open) => !open && !busyId && setConfirmation(null)}>
+        {confirmation && (
+          <DialogContent showCloseButton={!busyId}>
+            <DialogHeader>
+              <DialogTitle>{confirmation.action === 'delete' ? tb('detail.delete') : controls('cancel')}</DialogTitle>
+              <DialogDescription>
+                <span className="mb-1 block font-medium text-foreground">{t('failuresDesc', {
+                  campaign: confirmation.broadcast.name, college: confirmation.broadcast.college.name,
+                })}</span>
+                {confirmation.action === 'delete' ? controls('deletePrompt') : controls('cancelPrompt')}
+              </DialogDescription>
+            </DialogHeader>
+            <DialogFooter>
+              <Button variant="outline" disabled={busyId !== null} onClick={() => setConfirmation(null)}>{controls('goBack')}</Button>
+              <Button variant="destructive" disabled={busyId !== null} onClick={() => void runAction(confirmation.broadcast, confirmation.action)}>
+                {busyId && <Loader2 className="animate-spin" />}
+                {confirmation.action === 'delete' ? tb('detail.delete') : controls('cancel')}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        )}
+      </Dialog>
     </div>
   );
 }
