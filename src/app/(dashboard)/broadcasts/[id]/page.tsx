@@ -33,6 +33,7 @@ import {
   ChevronDown,
   Trash2,
   PlayCircle,
+  Pause,
   RotateCcw,
   Clock,
   XCircle,
@@ -137,6 +138,17 @@ const RECIPIENT_STATUSES: readonly RecipientStatus[] = [
   'failed',
 ];
 
+type DisplayRecipientStatus = RecipientStatus | 'cancelled';
+type DeliveryAction = 'pause' | 'resume' | 'cancel' | 'delete';
+
+function displayRecipientStatus(status: RecipientStatus, cancelled: boolean): DisplayRecipientStatus {
+  return cancelled && status === 'pending' ? 'cancelled' : status;
+}
+
+function recipientBadge(status: DisplayRecipientStatus) {
+  return status === 'cancelled' ? getBroadcastStatus(status) : getRecipientStatus(status);
+}
+
 /**
  * CSV export helper — RFC 4180 quoting. Quote every field so
  * commas/newlines/quotes round-trip cleanly.
@@ -163,6 +175,7 @@ export default function BroadcastDetailPage() {
   const router = useRouter();
   const t = useTranslations('Broadcasts.detail');
   const tStatus = useTranslations('Broadcasts.status');
+  const tControl = useTranslations('Broadcasts.detail.controls');
   const broadcastId = params.id as string;
   const { canSendMessages } = useAuth();
 
@@ -170,11 +183,11 @@ export default function BroadcastDetailPage() {
   const [recipients, setRecipients] = useState<BroadcastRecipient[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [statusFilter, setStatusFilter] = useState<RecipientStatus | 'all'>(
+  const [statusFilter, setStatusFilter] = useState<DisplayRecipientStatus | 'all'>(
     'all',
   );
-  const [confirmDelete, setConfirmDelete] = useState(false);
-  const [deleting, setDeleting] = useState(false);
+  const [confirmAction, setConfirmAction] = useState<'cancel' | 'delete' | null>(null);
+  const [controlBusy, setControlBusy] = useState<DeliveryAction | null>(null);
   const [resumingScope, setResumingScope] = useState<
     'pending' | 'failed' | 'rate_limited' | null
   >(null);
@@ -217,18 +230,26 @@ export default function BroadcastDetailPage() {
 
   // While the server-side queue is sending, refresh progress every 5 s.
   const isSending = broadcast?.status === 'sending' || broadcast?.status === 'scheduled';
+  const cancelled = broadcast?.status === 'cancelled';
+  const paused = broadcast?.status === 'paused';
+  const watchProgress = isSending || Boolean((cancelled || paused) && broadcast?.delivery_locked_at);
   useEffect(() => {
-    if (!isSending) return;
+    if (!watchProgress) return;
     const timer = setInterval(() => void fetchData(), 5000);
-    return () => clearInterval(timer);
-  }, [isSending, fetchData]);
+    // Give the last in-flight request time to record its result after a stop.
+    const stop = isSending ? null : setTimeout(() => clearInterval(timer), 25_000);
+    return () => {
+      clearInterval(timer);
+      if (stop) clearTimeout(stop);
+    };
+  }, [watchProgress, isSending, fetchData]);
 
   const filteredRecipients = useMemo(
     () =>
       statusFilter === 'all'
         ? recipients
-        : recipients.filter((r) => r.status === statusFilter),
-    [recipients, statusFilter],
+        : recipients.filter((r) => displayRecipientStatus(r.status, cancelled) === statusFilter),
+    [recipients, statusFilter, cancelled],
   );
 
   function handleExport() {
@@ -245,7 +266,7 @@ export default function BroadcastDetailPage() {
     const rows = recipients.map((r) => [
       r.contact?.name ?? '',
       r.contact?.phone ?? '',
-      r.status,
+      displayRecipientStatus(r.status, cancelled),
       r.sent_at ?? '',
       r.delivered_at ?? '',
       r.read_at ?? '',
@@ -359,24 +380,34 @@ export default function BroadcastDetailPage() {
     }
   }
 
-  async function handleDelete() {
-    setDeleting(true);
-    const supabase = createClient();
-    // broadcast_recipients cascades on broadcasts.id (migration 001), so a
-    // single delete is sufficient — the aggregate trigger in migration 003
-    // is defined on broadcast_recipients but fires only on its own row
-    // changes, not on a cascaded drop of the parent row.
-    const { error: delErr } = await supabase
-      .from('broadcasts')
-      .delete()
-      .eq('id', broadcastId);
-    setDeleting(false);
-    if (delErr) {
-      toast.error(t('toastFailedDelete', { error: delErr.message }));
-      return;
+  async function handleDeliveryAction(action: DeliveryAction) {
+    setControlBusy(action);
+    try {
+      const response = await fetch(`/api/whatsapp/broadcast/${broadcastId}/control`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action }),
+      });
+      if (!response.ok) {
+        const payload = await response.json().catch(() => null);
+        throw new Error(payload?.error || response.statusText);
+      }
+      setConfirmAction(null);
+      if (action === 'delete') {
+        toast.success(t('toastDeleted'));
+        router.push('/broadcasts');
+        return;
+      }
+      toast.success(tControl(`success.${action}`));
+      if (action === 'cancel') setStatusFilter('all');
+      await fetchData();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : t('unknownError');
+      toast.error(tControl('failed', { error: message }));
+      await fetchData();
+    } finally {
+      setControlBusy(null);
     }
-    toast.success(t('toastDeleted'));
-    router.push('/broadcasts');
   }
 
   if (loading) {
@@ -399,6 +430,8 @@ export default function BroadcastDetailPage() {
   }
 
   const status = getBroadcastStatus(broadcast.status);
+  const canControlDelivery = broadcast.status === 'sending' || paused;
+  const actionBusy = controlBusy !== null || resumingScope !== null || scheduleBusy !== null;
 
   const pendingCount = recipients.filter((r) => r.status === 'pending').length;
   const retryableCount = recipients.filter((r) =>
@@ -459,50 +492,61 @@ export default function BroadcastDetailPage() {
               {t('continueDraft')}
             </Button>
           )}
-          {/* Delete — inline-confirm pattern matches the pipeline-settings
-              "Delete Pipeline" flow. Mid-send broadcasts can't be deleted
-              because orphaning in-flight Meta messages would leave the
-              funnel inconsistent. */}
-          {confirmDelete ? (
-            <div className="flex items-center gap-2 rounded-md border border-red-500/30 bg-red-500/10 px-3 py-1.5 text-sm">
-              <span className="text-red-300">{t('deletePrompt')}</span>
+          {canSendMessages && (confirmAction ? (
+            <div className="flex flex-wrap items-center gap-2 rounded-md border border-red-500/30 bg-red-500/10 px-3 py-1.5 text-sm">
+              <span className="text-foreground">
+                {confirmAction === 'cancel' ? tControl('cancelPrompt') : tControl('deletePrompt')}
+              </span>
               <Button
                 variant="outline"
                 size="sm"
-                onClick={() => setConfirmDelete(false)}
-                disabled={deleting}
+                onClick={() => setConfirmAction(null)}
+                disabled={actionBusy}
                 className="h-7 border-border bg-transparent text-muted-foreground hover:bg-muted"
               >
-                {t('cancel')}
+                {tControl('goBack')}
               </Button>
               <Button
                 size="sm"
-                onClick={handleDelete}
-                disabled={deleting}
+                onClick={() => void handleDeliveryAction(confirmAction)}
+                disabled={actionBusy}
                 className="h-7 bg-red-600 text-white hover:bg-red-700 disabled:opacity-50"
               >
-                {deleting ? t('deleting') : t('confirm')}
+                {controlBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
+                {confirmAction === 'cancel' ? tControl('cancel') : t('delete')}
               </Button>
             </div>
           ) : (
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={broadcast.status === 'sending'}
-              onClick={() => setConfirmDelete(true)}
-              title={
-                broadcast.status === 'sending'
-                  ? t('cannotDeleteSending')
-                  : t('deleteHover')
-              }
-              className="border-red-500/30 bg-transparent text-red-400 hover:bg-red-500/10 disabled:opacity-40"
-            >
-              <Trash2 className="h-3.5 w-3.5" />
-              {t('delete')}
-            </Button>
-          )}
+            <>
+              {canControlDelivery && (
+                <>
+                  <Button variant={paused ? 'default' : 'outline'} size="sm" disabled={actionBusy}
+                    onClick={() => void handleDeliveryAction(paused ? 'resume' : 'pause')}>
+                    {controlBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      : paused ? <PlayCircle className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}
+                    {paused ? tControl('resume') : tControl('pause')}
+                  </Button>
+                  <Button variant="outline" size="sm" disabled={actionBusy} onClick={() => setConfirmAction('cancel')}>
+                    <XCircle className="h-3.5 w-3.5" />
+                    {tControl('cancel')}
+                  </Button>
+                </>
+              )}
+              <Button variant="outline" size="sm" disabled={actionBusy} onClick={() => setConfirmAction('delete')}
+                className="border-red-500/30 bg-transparent text-red-400 hover:bg-red-500/10">
+                <Trash2 className="h-3.5 w-3.5" />
+                {t('delete')}
+              </Button>
+            </>
+          ))}
         </div>
       </div>
+
+      {(paused || cancelled) && (
+        <p className="rounded-xl border border-border bg-card p-4 text-sm text-muted-foreground">
+          {paused ? tControl('pausedHint') : tControl('cancelledHint')}
+        </p>
+      )}
 
       {broadcast.status === 'draft' && (
         <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 text-sm text-foreground">
@@ -613,7 +657,7 @@ export default function BroadcastDetailPage() {
       {/* Resume / retry (issue #472). Only rendered when there is
           actually something outstanding — not for a scheduled campaign,
           whose recipients are pending until its time comes. */}
-      {canSendMessages && broadcast.status !== 'draft' && broadcast.status !== 'scheduled' && (pendingCount > 0 || retryableCount > 0) && (
+      {canSendMessages && !paused && !cancelled && broadcast.status !== 'draft' && broadcast.status !== 'scheduled' && (pendingCount > 0 || retryableCount > 0) && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card p-4">
           <div className="text-sm">
             <p className="font-medium text-foreground">
@@ -630,7 +674,7 @@ export default function BroadcastDetailPage() {
               <Button
                 size="sm"
                 onClick={() => handleResume('pending')}
-                disabled={resumingScope !== null}
+                disabled={actionBusy || confirmAction !== null}
               >
                 {resumingScope === 'pending' ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -645,7 +689,7 @@ export default function BroadcastDetailPage() {
                 variant="outline"
                 size="sm"
                 onClick={() => handleResume('failed')}
-                disabled={resumingScope !== null}
+                disabled={actionBusy || confirmAction !== null}
                 className="border-border text-muted-foreground hover:bg-muted"
               >
                 {resumingScope === 'failed' ? (
@@ -660,9 +704,9 @@ export default function BroadcastDetailPage() {
         </div>
       )}
 
-      {broadcast.status !== 'draft' && (
-        <QueueMonitor key={broadcastId} broadcastId={broadcastId} active={isSending} busy={resumingScope !== null}
-          onRetryRateLimited={canSendMessages && broadcast.status !== 'scheduled' ? () => void handleResume('rate_limited') : undefined} />
+      {broadcast.status !== 'draft' && !cancelled && (
+        <QueueMonitor key={`${broadcastId}:${paused}`} broadcastId={broadcastId} active={isSending} busy={actionBusy || confirmAction !== null}
+          onRetryRateLimited={canSendMessages && !paused && broadcast.status !== 'scheduled' ? () => void handleResume('rate_limited') : undefined} />
       )}
 
       {/* Stats — 6 cards: Total / Sent / Delivered / Read / Replied / Failed */}
@@ -735,7 +779,7 @@ export default function BroadcastDetailPage() {
                 <Filter className="h-3.5 w-3.5" />
                 {statusFilter === 'all'
                   ? t('allStatuses')
-                  : tStatus(getRecipientStatus(statusFilter).label)}
+                  : tStatus(recipientBadge(statusFilter).label)}
                 <ChevronDown className="h-3 w-3" />
               </DropdownMenuTrigger>
               <DropdownMenuContent className="border-border bg-popover">
@@ -747,7 +791,7 @@ export default function BroadcastDetailPage() {
                 >
                   {t('allStatuses')}
                 </DropdownMenuItem>
-                {RECIPIENT_STATUSES.map((s) => (
+                {(cancelled ? [...RECIPIENT_STATUSES, 'cancelled' as const] : RECIPIENT_STATUSES).map((s) => (
                   <DropdownMenuItem
                     key={s}
                     onClick={() => setStatusFilter(s)}
@@ -757,7 +801,7 @@ export default function BroadcastDetailPage() {
                         : 'text-popover-foreground'
                     }
                   >
-                    {tStatus(getRecipientStatus(s).label)}
+                    {tStatus(recipientBadge(s).label)}
                   </DropdownMenuItem>
                 ))}
               </DropdownMenuContent>
@@ -800,7 +844,7 @@ export default function BroadcastDetailPage() {
               </TableHeader>
               <TableBody>
                 {filteredRecipients.map((recipient) => {
-                  const rStatus = getRecipientStatus(recipient.status);
+                  const rStatus = recipientBadge(displayRecipientStatus(recipient.status, cancelled));
                   return (
                     <TableRow key={recipient.id} className="border-border">
                       <TableCell className="font-medium text-foreground">

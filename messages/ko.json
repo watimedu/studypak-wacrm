@@ -1053,6 +1053,8 @@
       "scheduledFor": "{time} 발송"
     },
     "status": {
+      "paused": "일시 중지",
+      "cancelled": "취소됨",
       "draft": "초안",
       "scheduled": "예약됨",
       "sending": "전송 중",
@@ -1082,6 +1084,22 @@
       "retryRateLimited": "한도 초과 재시도 ({count})"
     },
     "detail": {
+      "controls": {
+        "pause": "발송 일시 중지",
+        "resume": "발송 재개",
+        "cancel": "브로드캐스트 취소",
+        "goBack": "돌아가기",
+        "cancelPrompt": "남은 발송을 취소하시겠습니까? 발송된 메시지와 전송 기록은 보관됩니다.",
+        "deletePrompt": "남은 발송을 중지하고 이 브로드캐스트와 전송 기록을 영구 삭제하시겠습니까?",
+        "pausedHint": "발송이 일시 중지되었습니다. 남은 메시지를 보내려면 브로드캐스트를 재개하세요.",
+        "cancelledHint": "남은 발송이 취소되었습니다. 이미 진행 중이던 메시지는 전달될 수 있습니다.",
+        "failed": "브로드캐스트를 업데이트하지 못했습니다: {error}",
+        "success": {
+          "pause": "브로드캐스트 일시 중지됨",
+          "resume": "브로드캐스트 재개됨",
+          "cancel": "브로드캐스트 취소됨"
+        }
+      },
       "backToBroadcasts": "브로드캐스트로 돌아가기",
       "notFound": "브로드캐스트를 찾을 수 없습니다",
       "template": "템플릿: {name}",

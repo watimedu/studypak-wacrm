@@ -1053,6 +1053,8 @@
       "scheduledFor": "Sends {time}"
     },
     "status": {
+      "paused": "Paused",
+      "cancelled": "Cancelled",
       "draft": "Draft",
       "scheduled": "Scheduled",
       "sending": "Sending",
@@ -1082,6 +1084,22 @@
       "retryRateLimited": "Retry rate-limited ({count})"
     },
     "detail": {
+      "controls": {
+        "pause": "Pause sending",
+        "resume": "Resume sending",
+        "cancel": "Cancel broadcast",
+        "goBack": "Go back",
+        "cancelPrompt": "Cancel the remaining sends? Sent messages and delivery history will be kept.",
+        "deletePrompt": "Stop any remaining sends and permanently delete this broadcast and its delivery history?",
+        "pausedHint": "Sending is paused. Resume the broadcast to continue with the remaining messages.",
+        "cancelledHint": "The remaining sends were cancelled. Messages already in progress may still be delivered.",
+        "failed": "Could not update broadcast: {error}",
+        "success": {
+          "pause": "Broadcast paused",
+          "resume": "Broadcast resumed",
+          "cancel": "Broadcast cancelled"
+        }
+      },
       "backToBroadcasts": "Back to Broadcasts",
       "notFound": "Broadcast not found",
       "template": "Template: {name}",

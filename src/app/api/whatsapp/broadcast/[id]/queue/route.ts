@@ -44,6 +44,9 @@ export async function POST(
     if (error || !broadcast) {
       return NextResponse.json({ error: 'Broadcast not found' }, { status: 404 });
     }
+    if (broadcast.status === 'paused' || broadcast.status === 'cancelled') {
+      return NextResponse.json({ error: 'Sending is stopped for this broadcast' }, { status: 409 });
+    }
 
     if (wantsSchedule) {
       // Only a campaign that hasn't started can be given a send time.

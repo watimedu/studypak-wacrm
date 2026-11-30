@@ -1053,6 +1053,8 @@
       "scheduledFor": "Se envía {time}"
     },
     "status": {
+      "paused": "En pausa",
+      "cancelled": "Cancelada",
       "draft": "Borrador",
       "scheduled": "Programada",
       "sending": "Enviando",
@@ -1082,6 +1084,22 @@
       "retryRateLimited": "Reintentar limitados ({count})"
     },
     "detail": {
+      "controls": {
+        "pause": "Pausar envío",
+        "resume": "Reanudar envío",
+        "cancel": "Cancelar difusión",
+        "goBack": "Volver",
+        "cancelPrompt": "¿Cancelar los envíos restantes? Se conservarán los mensajes enviados y su historial de entrega.",
+        "deletePrompt": "¿Detener los envíos restantes y eliminar permanentemente esta difusión y su historial de entrega?",
+        "pausedHint": "El envío está en pausa. Reanuda la difusión para continuar con los mensajes restantes.",
+        "cancelledHint": "Se cancelaron los envíos restantes. Los mensajes que ya estaban en curso aún pueden entregarse.",
+        "failed": "No se pudo actualizar la difusión: {error}",
+        "success": {
+          "pause": "Difusión en pausa",
+          "resume": "Difusión reanudada",
+          "cancel": "Difusión cancelada"
+        }
+      },
       "backToBroadcasts": "Volver a difusiones",
       "notFound": "Difusión no encontrada",
       "template": "Plantilla: {name}",

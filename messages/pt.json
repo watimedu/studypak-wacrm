@@ -1053,6 +1053,8 @@
       "scheduledFor": "Envia {time}"
     },
     "status": {
+      "paused": "Pausada",
+      "cancelled": "Cancelada",
       "draft": "Rascunho",
       "scheduled": "Agendado",
       "sending": "Enviando",
@@ -1082,6 +1084,22 @@
       "retryRateLimited": "Repetir envios limitados ({count})"
     },
     "detail": {
+      "controls": {
+        "pause": "Pausar envio",
+        "resume": "Retomar envio",
+        "cancel": "Cancelar transmissão",
+        "goBack": "Voltar",
+        "cancelPrompt": "Cancelar os envios restantes? As mensagens enviadas e o histórico de entrega serão mantidos.",
+        "deletePrompt": "Interromper os envios restantes e excluir permanentemente esta transmissão e seu histórico de entrega?",
+        "pausedHint": "O envio está pausado. Retome a transmissão para continuar com as mensagens restantes.",
+        "cancelledHint": "Os envios restantes foram cancelados. As mensagens que já estavam em andamento ainda podem ser entregues.",
+        "failed": "Não foi possível atualizar a transmissão: {error}",
+        "success": {
+          "pause": "Transmissão pausada",
+          "resume": "Transmissão retomada",
+          "cancel": "Transmissão cancelada"
+        }
+      },
       "backToBroadcasts": "Voltar aos disparos",
       "notFound": "Disparo não encontrado",
       "template": "Modelo: {name}",

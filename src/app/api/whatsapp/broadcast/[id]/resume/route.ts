@@ -56,6 +56,9 @@ export async function POST(
     if (campaign.status === 'draft' || campaign.status === 'scheduled') {
       return NextResponse.json({ error: 'The campaign has not started' }, { status: 409 });
     }
+    if (campaign.status === 'paused' || campaign.status === 'cancelled') {
+      return NextResponse.json({ error: 'Sending is stopped for this broadcast' }, { status: 409 });
+    }
 
     // Claim BEFORE planning. Two clicks on Resume, or a click while an
     // earlier pass is still running, would otherwise both build a plan

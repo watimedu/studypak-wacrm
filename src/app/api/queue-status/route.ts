@@ -100,12 +100,15 @@ export async function GET(request: Request) {
     }
 
     const skippedCount = skipped.count ?? 0;
-    const pendingCount = pending.count ?? 0;
+    const cancelled = campaign.status === 'cancelled';
+    const paused = campaign.status === 'paused';
+    const pendingCount = cancelled ? 0 : (pending.count ?? 0);
+    const rateLimitedFailedCount = cancelled || paused ? 0 : (rateLimitedFailed.count ?? 0);
     const cooldown =
-      pendingCount > 0 || rateLimitedFailed.count
+      !paused && (pendingCount > 0 || rateLimitedFailedCount > 0)
         ? (sender.data?.cooldown_until ?? null)
         : null;
-    const earliestPending = delayed.data?.next_retry_at;
+    const earliestPending = cancelled || paused ? null : delayed.data?.next_retry_at;
     const nextRetry =
       earliestPending && Date.parse(earliestPending) > Date.parse(now)
         ? earliestPending
@@ -121,15 +124,15 @@ export async function GET(request: Request) {
         counts: {
           sent: campaign.sent_count,
           pending: pendingCount,
-          processing: processing.count ?? 0,
+          processing: cancelled ? 0 : (processing.count ?? 0),
           failed: Math.max(0, campaign.failed_count - skippedCount),
           skipped_opt_out: skippedCount,
         },
-        isPaused: isSendingPaused(),
+        isPaused: isSendingPaused() || paused,
         isDelayedByRateLimit: Boolean(cooldown),
         nextResumeAt,
         rateLimitCode: cooldown ? (sender.data?.rate_limit_code ?? null) : null,
-        rateLimitedFailed: rateLimitedFailed.count ?? 0,
+        rateLimitedFailed: rateLimitedFailedCount,
         dailyUsage,
         recentErrors: recent.data ?? [],
       },
