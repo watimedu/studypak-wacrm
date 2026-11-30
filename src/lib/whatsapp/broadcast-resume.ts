@@ -1,20 +1,5 @@
-// ============================================================
-// Broadcast resume / retry (issue #472).
-//
-// The dashboard wizard drives its own send loop from the browser tab
-// that started the campaign, so closing the tab abandons the campaign
-// mid-flight: the remaining recipients stay 'pending' and the
-// broadcast sits in 'sending' forever. This module is the recovery —
-// and the same machinery answers the reporter's other two asks,
-// "reprocess pending" and "reprocess failed".
-//
-// It deliberately reuses `deliverBroadcast` rather than growing a
-// second fan-out loop: same phone-variant retry, same per-recipient
-// stamping, same trigger-owned counts.
-//
-// What it does NOT do is move the *initial* send server-side. The
-// wizard still owns that; this makes an abandoned one recoverable.
-// ============================================================
+// Find retriable recipients for a campaign and protect the requeue
+// operation with the campaign's delivery lock.
 
 import type { SupabaseClient } from '@supabase/supabase-js';
 
@@ -25,21 +10,18 @@ import { resolveTemplateRow } from '@/lib/whatsapp/template-body';
 import { sanitizePhoneForMeta, isValidE164 } from '@/lib/whatsapp/phone-utils';
 
 /** Which recipients a resume pass picks up. */
-export type ResumeScope = 'pending' | 'failed' | 'all';
+export type ResumeScope = 'pending' | 'failed' | 'all' | 'rate_limited';
 
 export const RESUME_SCOPES: readonly ResumeScope[] = [
   'pending',
   'failed',
   'all',
+  'rate_limited',
 ];
 
 /**
- * Recipients delivered per resume request. One pass runs inside
- * `after()`, so it is bounded by the host's function timeout — the cap
- * keeps a 5 000-recipient backlog from being one un-completable unit
- * of work. Whatever is left stays 'pending' and the caller is told how
- * many, so the UI can offer Resume again. Matches the public API's
- * per-request recipient cap.
+ * Recipients selected per resume request. The queue worker drains
+ * these over multiple passes. A larger backlog can be requeued again.
  */
 export const RESUME_MAX_PER_REQUEST = 1000;
 
@@ -55,7 +37,7 @@ export const DELIVERY_LOCK_STALE_MS = 30 * 60 * 1000;
 
 function scopeStatuses(scope: ResumeScope): string[] {
   if (scope === 'pending') return ['pending'];
-  if (scope === 'failed') return ['failed'];
+  if (scope === 'failed' || scope === 'rate_limited') return ['failed'];
   return ['pending', 'failed'];
 }
 
@@ -170,15 +152,14 @@ export async function planBroadcastResume(
     page++
   ) {
     const from = page * RESUME_MAX_PER_REQUEST;
-    const {
-      data: rawRows,
-      count,
-      error: recError,
-    } = await db
+    const query = db
       .from('broadcast_recipients')
       .select('id, template_params, contact:contacts(phone)', { count: 'exact' })
       .eq('broadcast_id', broadcastId)
       .in('status', statuses)
+      .eq('queue_skipped_opt_out', false);
+    if (scope === 'rate_limited') query.eq('queue_rate_limited', true);
+    const { data: rawRows, count, error: recError } = await query
       // Oldest first, so repeated capped passes chew through the backlog
       // in a stable order instead of re-picking the same slice.
       .order('created_at', { ascending: true })
@@ -223,7 +204,7 @@ export async function planBroadcastResume(
   if (slice.length === 0 && remaining === 0) {
     throw new BroadcastError(
       'nothing_to_resume',
-      scope === 'failed'
+      scope === 'failed' || scope === 'rate_limited'
         ? 'This broadcast has no failed recipients to retry'
         : 'This broadcast has no recipients left to send',
       400

@@ -26,6 +26,11 @@ function fakeClient() {
         update(p: Row) { mode = 'update'; patch = p; return b; },
         delete() { mode = 'delete'; return b; },
         eq(c: string, v: unknown) { filters.push((r) => r[c] === v); return b; },
+        or(expression: string) {
+          if (expression !== 'status.eq.pending,queue_skipped_opt_out.eq.true') throw Error('Unexpected filter');
+          filters.push((r) => r.status === 'pending' || r.queue_skipped_opt_out === true);
+          return b;
+        },
         maybeSingle: async () => ({ data: run()[0] ?? null, error: null }),
         then: (resolve: (x: unknown) => unknown) =>
           Promise.resolve(resolve({ data: run().map((r) => ({ id: r.id })), error: null })),
@@ -107,6 +112,8 @@ describe('POST /api/whatsapp/broadcast/[id]/schedule', () => {
   });
 
   it('cancel turns it back into a draft and drops only its recipients', async () => {
+    h.tables.broadcast_recipients[1].status = 'failed';
+    h.tables.broadcast_recipients[1].queue_skipped_opt_out = true;
     const res = await call(schedulePOST, { action: 'cancel' });
     expect(res.status).toBe(200);
     expect(h.tables.broadcasts[0]).toMatchObject({ status: 'draft', scheduled_at: null, total_recipients: 0 });

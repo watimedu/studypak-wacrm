@@ -54,6 +54,8 @@ export interface CreateBroadcastParams {
   templateName: string;
   templateLanguage?: string | null;
   recipients: BroadcastRecipientInput[];
+  /** Uploads pass null for immediate delivery or an ISO time for scheduled delivery. */
+  scheduledAt?: string | null;
 }
 
 interface PlannedRecipient {
@@ -76,7 +78,7 @@ export interface BroadcastPlan {
   rejected: number;
 }
 
-const MAX_RECIPIENTS = 1000;
+export const MAX_RECIPIENTS = 1000;
 
 /**
  * Validate + persist a broadcast, resolving each recipient to a
@@ -204,8 +206,9 @@ export async function createBroadcast(
   // an orphaned campaign that looked like it was sending but had no
   // delivery plan (issue #370). The function body is atomic, so a recipient
   // failure now rolls the parent back and nothing orphaned survives.
+  const isUpload = params.scheduledAt !== undefined;
   const { data: createdRows, error: createErr } = await db.rpc(
-    'create_broadcast_with_recipients',
+    isUpload ? 'enqueue_broadcast_with_recipients' : 'create_broadcast_with_recipients',
     {
       p_account_id: accountId,
       p_user_id: auditUserId,
@@ -217,6 +220,7 @@ export async function createBroadcast(
       // Frozen per-recipient params (migration 038) — without them a
       // resume of this broadcast has no way to reconstruct {{1}}.
       p_template_params: deduped.map((r) => r.params),
+      ...(isUpload ? { p_scheduled_at: params.scheduledAt } : {}),
     }
   );
   if (createErr || !createdRows || createdRows.length === 0) {

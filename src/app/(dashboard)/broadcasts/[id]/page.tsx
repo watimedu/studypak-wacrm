@@ -39,6 +39,8 @@ import {
 } from 'lucide-react';
 import { Input } from '@/components/ui/input';
 import { SCHEDULE_MIN_LEAD_MS, checkScheduledAt } from '@/lib/broadcast-schedule';
+import { QueueMonitor } from '@/components/broadcasts/queue-monitor';
+import { useAuth } from '@/hooks/use-auth';
 
 /** Local "YYYY-MM-DDTHH:mm" for a datetime-local input. */
 function toLocalInputValue(ms: number): string {
@@ -162,6 +164,7 @@ export default function BroadcastDetailPage() {
   const t = useTranslations('Broadcasts.detail');
   const tStatus = useTranslations('Broadcasts.status');
   const broadcastId = params.id as string;
+  const { canSendMessages } = useAuth();
 
   const [broadcast, setBroadcast] = useState<Broadcast | null>(null);
   const [recipients, setRecipients] = useState<BroadcastRecipient[]>([]);
@@ -173,7 +176,7 @@ export default function BroadcastDetailPage() {
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [resumingScope, setResumingScope] = useState<
-    'pending' | 'failed' | null
+    'pending' | 'failed' | 'rate_limited' | null
   >(null);
   // Scheduled campaign: which action is running, and the "change time"
   // editor (null when closed).
@@ -213,7 +216,7 @@ export default function BroadcastDetailPage() {
   }, [fetchData]);
 
   // While the server-side queue is sending, refresh progress every 5 s.
-  const isSending = broadcast?.status === 'sending';
+  const isSending = broadcast?.status === 'sending' || broadcast?.status === 'scheduled';
   useEffect(() => {
     if (!isSending) return;
     const timer = setInterval(() => void fetchData(), 5000);
@@ -261,14 +264,17 @@ export default function BroadcastDetailPage() {
    * stuck 'sending'. This is the recovery, and the same call retries
    * failed recipients.
    */
-  async function handleResume(scope: 'pending' | 'failed') {
+  async function handleResume(scope: 'pending' | 'failed' | 'rate_limited') {
     setResumingScope(scope);
     try {
       // Pending recipients belong to the server-side queue (contract
       // requirement 4): nudge it to run a pass now instead of starting a
       // separate resume run.
       if (scope === 'pending') {
-        const res = await fetch(`/api/whatsapp/broadcast/${broadcastId}/queue`, { method: 'POST' });
+        const res = await fetch('/api/queue-status', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ broadcastId, action: 'resume' }),
+        });
         if (!res.ok) {
           const payload = await res.json().catch(() => ({}));
           throw new Error((payload as { error?: string }).error || res.statusText);
@@ -277,10 +283,10 @@ export default function BroadcastDetailPage() {
         await fetchData();
         return;
       }
-      const res = await fetch(`/api/whatsapp/broadcast/${broadcastId}/resume`, {
+      const res = await fetch(scope === 'rate_limited' ? '/api/queue-status' : `/api/whatsapp/broadcast/${broadcastId}/resume`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ scope }),
+        body: JSON.stringify(scope === 'rate_limited' ? { broadcastId, action: 'retry_rate_limited_failed' } : { scope }),
       });
       const payload = await res.json().catch(() => ({}));
 
@@ -395,7 +401,7 @@ export default function BroadcastDetailPage() {
   const status = getBroadcastStatus(broadcast.status);
 
   const pendingCount = recipients.filter((r) => r.status === 'pending').length;
-  const retryableCount = recipients.filter((r) => r.status === 'failed').length;
+  const retryableCount = recipients.filter((r) => r.status === 'failed' && !r.queue_skipped_opt_out).length;
   // A campaign whose tab went away sits in 'sending' with recipients
   // still pending and nothing left to move them. Name that state rather
   // than leaving a permanently pulsing "sending" badge.
@@ -605,7 +611,7 @@ export default function BroadcastDetailPage() {
       {/* Resume / retry (issue #472). Only rendered when there is
           actually something outstanding — not for a scheduled campaign,
           whose recipients are pending until its time comes. */}
-      {broadcast.status !== 'scheduled' && (pendingCount > 0 || retryableCount > 0) && (
+      {canSendMessages && broadcast.status !== 'draft' && broadcast.status !== 'scheduled' && (pendingCount > 0 || retryableCount > 0) && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card p-4">
           <div className="text-sm">
             <p className="font-medium text-foreground">
@@ -650,6 +656,11 @@ export default function BroadcastDetailPage() {
             )}
           </div>
         </div>
+      )}
+
+      {broadcast.status !== 'draft' && (
+        <QueueMonitor key={broadcastId} broadcastId={broadcastId} active={isSending} busy={resumingScope !== null}
+          onRetryRateLimited={canSendMessages && broadcast.status !== 'scheduled' ? () => void handleResume('rate_limited') : undefined} />
       )}
 
       {/* Stats — 6 cards: Total / Sent / Delivered / Read / Replied / Failed */}

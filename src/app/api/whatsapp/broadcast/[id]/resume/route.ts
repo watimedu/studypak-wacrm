@@ -1,31 +1,12 @@
-// ============================================================
-// POST /api/whatsapp/broadcast/[id]/resume   (issue #472)
-//
-// Delivers the recipients of an existing broadcast that still need
-// sending, server-side. Three things use it:
-//
-//   - "Resume" on a campaign abandoned when its browser tab closed
-//     mid-send (the wizard drives the initial fan-out from the tab).
-//   - "Retry failed" — the reporter's ask.
-//   - Both at once (`scope: 'all'`).
-//
-// Responds 202 as soon as the pass is claimed and planned; the fan-out
-// runs in `after()`. Poll the broadcast row for progress, same as the
-// public API's create endpoint.
-// ============================================================
+// Requeue failed recipients or nudge pending work through the regular
+// worker so the same consent checks and cooldowns apply on retry.
 
-import { NextResponse } from 'next/server';
-import { after } from 'next/server';
+import { NextResponse, after } from 'next/server';
 
 import { requireRole, toErrorResponse } from '@/lib/auth/account';
-import {
-  BroadcastError,
-  deliverBroadcast,
-  finalizeBroadcastStatus,
-} from '@/lib/whatsapp/broadcast-core';
+import { BroadcastError } from '@/lib/whatsapp/broadcast-core';
 import {
   claimBroadcastDelivery,
-  markBroadcastSending,
   planBroadcastResume,
   releaseBroadcastDelivery,
   RESUME_SCOPES,
@@ -38,11 +19,11 @@ import {
   RATE_LIMITS,
 } from '@/lib/rate-limit';
 import { getT } from '@/lib/i18n/translate';
+import { startQueuePass } from '@/lib/whatsapp/start-broadcast-queue';
 
 const t = getT('Api');
 
-// The fan-out below is sequential over up to 1 000 recipients.
-export const maxDuration = 300;
+export const maxDuration = 60;
 
 export async function POST(
   request: Request,
@@ -68,6 +49,14 @@ export async function POST(
       ? body.scope
       : 'pending';
 
+    const { data: campaign, error: campaignError } = await supabase.from('broadcasts')
+      .select('status').eq('account_id', accountId).eq('id', id).maybeSingle();
+    if (campaignError) throw campaignError;
+    if (!campaign) return NextResponse.json({ error: 'Broadcast not found' }, { status: 404 });
+    if (campaign.status === 'draft' || campaign.status === 'scheduled') {
+      return NextResponse.json({ error: 'The campaign has not started' }, { status: 409 });
+    }
+
     // Claim BEFORE planning. Two clicks on Resume, or a click while an
     // earlier pass is still running, would otherwise both build a plan
     // from the same 'pending' rows and message everyone twice — and a
@@ -92,34 +81,24 @@ export async function POST(
       scope
     );
 
-    await markBroadcastSending(supabase, id);
-    claimedId = null; // ownership passes to the after() block
-
-    // Service-role client for the fan-out: it outlives the request, and
-    // every id in the plan was already resolved through an
-    // account-scoped read above.
     const admin = supabaseAdmin();
-    after(async () => {
-      try {
-        await deliverBroadcast(admin, plan);
-      } catch (err) {
-        console.error(
-          '[broadcast-resume] delivery threw:',
-          err instanceof Error ? err.message : err
-        );
-        // Don't leave it mid-flight — settle whatever did land.
-        await finalizeBroadcastStatus(admin, id).catch(() => {});
-      } finally {
-        await releaseBroadcastDelivery(admin, id);
-      }
+    const { data: requeued, error: requeueError } = await admin.rpc('requeue_broadcast_recipients', {
+      p_account_id: accountId,
+      p_broadcast_id: id,
+      p_recipient_ids: plan.planned.map((row) => row.recipientRowId),
+      p_rate_limited_only: scope === 'rate_limited',
     });
+    if (requeueError) throw requeueError;
+    await releaseBroadcastDelivery(admin, id);
+    claimedId = null;
+    after(() => startQueuePass(admin, id));
 
     return NextResponse.json(
       {
         success: true,
         broadcast_id: id,
         scope,
-        resuming: plan.planned.length,
+        resuming: scope === 'failed' || scope === 'rate_limited' ? requeued : plan.planned.length,
         // > 0 when the backlog exceeded one pass's cap; the UI offers
         // Resume again rather than silently dropping them.
         remaining,

@@ -1064,6 +1064,21 @@
       "replied": "Respondido",
       "unknown": "Desconocido"
     },
+    "queue": {
+      "title": "Cola de envío",
+      "loading": "Cargando el estado de la cola…",
+      "unavailable": "No se pudo actualizar el estado de la cola.",
+      "pending": "Pendientes",
+      "processing": "En proceso",
+      "sent": "Enviados",
+      "failed": "Fallidos",
+      "skipped_opt_out": "Dado de baja",
+      "paused": "El envío está en pausa.",
+      "cooldown": "Límite de Meta ({code}). Próximo envío permitido a las {date}.",
+      "nextRetry": "Próximo reintento a las {date}.",
+      "errors": "Errores de envío recientes",
+      "retryRateLimited": "Reintentar limitados ({count})"
+    },
     "detail": {
       "backToBroadcasts": "Volver a difusiones",
       "notFound": "Difusión no encontrada",

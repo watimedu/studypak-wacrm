@@ -30,6 +30,7 @@ describe('broadcastEligibility', () => {
 describe('classifyOptKeyword', () => {
   it.each([
     ['STOP', 'stop'], [' stop. ', 'stop'], ['Unsubscribe', 'stop'], ['band karo', 'stop'], ['بند کرو', 'stop'],
+    ['Stop promotions', 'stop'], ['Opt out', 'stop'],
     ['START', 'start'], ['subscribe', 'start'],
     ["please don't stop", null], ['stopping by later', null], ['', null], [null, null],
   ])('%j → %j', (input, expected) => {

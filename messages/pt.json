@@ -1064,6 +1064,21 @@
       "replied": "Respondida",
       "unknown": "Desconhecido"
     },
+    "queue": {
+      "title": "Fila de envio",
+      "loading": "Carregando o status da fila…",
+      "unavailable": "Não foi possível atualizar o status da fila.",
+      "pending": "Pendentes",
+      "processing": "Em processamento",
+      "sent": "Enviadas",
+      "failed": "Falhas",
+      "skipped_opt_out": "Descadastrados",
+      "paused": "Os envios estão pausados.",
+      "cooldown": "Limite da Meta ({code}). Próximo envio permitido em {date}.",
+      "nextRetry": "Próxima tentativa em {date}.",
+      "errors": "Erros de envio recentes",
+      "retryRateLimited": "Repetir envios limitados ({count})"
+    },
     "detail": {
       "backToBroadcasts": "Voltar aos disparos",
       "notFound": "Disparo não encontrado",

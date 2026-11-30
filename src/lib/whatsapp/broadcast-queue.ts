@@ -8,11 +8,12 @@
 //  * Lease  — broadcasts.delivery_locked_at is claimed with a short lease
 //             and renewed while working, so two workers never send the
 //             same campaign; a crashed worker's lease simply expires.
-//  * Pacing — sends are spaced to BROADCAST_MESSAGES_PER_SECOND.
+//  * Pacing — at most 15 recipients per pass, at least 1.2 s apart.
+//             A sender lease serializes campaigns for one account.
 //  * Retry  — Meta rate-limit / temporary errors and network failures are
 //             retried with growing back-off (up to MAX_ATTEMPTS); permanent
 //             errors fail at once with Meta's message. A rate-limit error
-//             also ends the pass for the whole campaign.
+//             also pauses the sender across campaigns and worker ticks.
 //  * Crash recovery — a row still marked attempt_started_at when a new
 //             lease is taken was in flight when the previous worker died.
 //             Meta may have delivered it, so it is not resent (no
@@ -28,6 +29,7 @@
 // ============================================================
 
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { randomUUID } from 'node:crypto';
 
 import { loadBroadcastEligibility } from '@/lib/contacts/consent-server';
 import { decrypt } from '@/lib/whatsapp/encryption';
@@ -46,17 +48,21 @@ import { finalizeBroadcastStatus } from '@/lib/whatsapp/broadcast-core';
 export const QUEUE_LEASE_MS = 2 * 60 * 1000;
 export const LEASE_RENEW_MS = 30 * 1000;
 export const MAX_ATTEMPTS = 3;
+const MAX_RATE_LIMIT_ATTEMPTS = 5;
+export const QUEUE_BATCH_SIZE = 15;
+const MIN_PACING_MS = 1200;
+const META_REQUEST_TIMEOUT_MS = 10_000;
 /** Wait before attempt 2, 3, … */
 export const RETRY_BACKOFF_MS = [60_000, 5 * 60_000, 15 * 60_000];
-const PAGE_SIZE = 200;
 
 export const INTERRUPTED_MESSAGE =
   'Outcome unknown: sending was interrupted mid-send. Not resent automatically to avoid a duplicate — use "Retry failed" to send again.';
 
 export function sendRatePerSecond(): number {
   const raw = Number(process.env.BROADCAST_MESSAGES_PER_SECOND);
-  if (!Number.isFinite(raw) || raw <= 0) return 10;
-  return Math.min(Math.max(raw, 1), 50);
+  const ceiling = 1000 / MIN_PACING_MS;
+  if (!Number.isFinite(raw) || raw <= 0) return ceiling;
+  return Math.min(Math.max(raw, 0.1), ceiling);
 }
 
 export function isSendingPaused(): boolean {
@@ -86,12 +92,14 @@ export interface QueueDeps {
   send?: typeof sendTemplateMessage;
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
+  batchSize?: number;
 }
 
 export interface DrainResult {
   broadcastId: string;
-  skipped?: 'locked' | 'not_due' | 'paused' | 'not_configured';
+  skipped?: 'locked' | 'not_due' | 'paused' | 'not_configured' | 'sender_unavailable';
   sent: number;
+  claimed: number;
   failed: number;
   retrying: number;
   recoveredInterrupted: number;
@@ -126,7 +134,17 @@ export async function claimQueueLease(db: SupabaseClient, broadcastId: string, n
 }
 
 async function setLease(db: SupabaseClient, broadcastId: string, value: string | null) {
-  await db.from('broadcasts').update({ delivery_locked_at: value }).eq('id', broadcastId);
+  const { error } = await db.from('broadcasts').update({ delivery_locked_at: value }).eq('id', broadcastId);
+  if (error) throw new Error(`lease update failed: ${error.message}`);
+}
+
+type SenderUpdate = { cooldown_until: string | null; rate_limit_code: number | null; rate_limit_count: number };
+
+async function updateRecipient(db: SupabaseClient, id: string, values: Record<string, unknown>): Promise<boolean> {
+  const { data, error } = await db.from('broadcast_recipients')
+    .update(values).eq('id', id).eq('status', 'pending').select('id');
+  if (error) throw new Error(`recipient update failed: ${error.message}`);
+  return (data ?? []).length > 0;
 }
 
 /**
@@ -143,12 +161,15 @@ export async function drainBroadcast(
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const now = deps.now ?? Date.now;
   const result: DrainResult = {
-    broadcastId, sent: 0, failed: 0, retrying: 0, recoveredInterrupted: 0, remaining: 0, finished: false,
+    broadcastId, sent: 0, claimed: 0, failed: 0, retrying: 0, recoveredInterrupted: 0, remaining: 0, finished: false,
   };
 
   if (isSendingPaused()) return { ...result, skipped: 'paused' };
   if (!(await claimQueueLease(db, broadcastId, now()))) return { ...result, skipped: 'locked' };
 
+  let senderAccount: string | null = null;
+  let senderUpdate: SenderUpdate | null = null;
+  const senderToken = randomUUID();
   try {
     const { data: broadcast, error: bcErr } = await db
       .from('broadcasts')
@@ -160,19 +181,36 @@ export async function drainBroadcast(
       if (broadcast.scheduled_at && Date.parse(broadcast.scheduled_at) > now()) {
         return { ...result, skipped: 'not_due' };
       }
-      await db.from('broadcasts').update({ status: 'sending' }).eq('id', broadcastId);
+      const transition = db.from('broadcasts').update({ status: 'sending' })
+        .eq('id', broadcastId).eq('status', 'scheduled');
+      if (broadcast.scheduled_at) transition.eq('scheduled_at', broadcast.scheduled_at);
+      const { data, error } = await transition.select('id');
+      if (error) throw new Error(`scheduled broadcast transition failed: ${error.message}`);
+      if (!data?.length) return { ...result, skipped: 'not_due' };
     } else if (broadcast.status !== 'sending') {
       return { ...result, skipped: 'not_due', finished: true };
     }
 
+    const { data: sender, error: senderError } = await db.rpc('claim_broadcast_queue_sender', {
+      p_account_id: broadcast.account_id,
+      p_token: senderToken,
+      p_locked_until: new Date(deadlineMs + META_REQUEST_TIMEOUT_MS).toISOString(),
+    }).maybeSingle();
+    if (senderError) throw new Error(`sender lease claim failed: ${senderError.message}`);
+    if (!sender) return { ...result, skipped: 'sender_unavailable' };
+    senderAccount = broadcast.account_id;
+    const rateLimitCount = Number((sender as { rate_limit_count: number }).rate_limit_count);
+
     // Crash recovery: rows a dead worker left mid-send.
-    const { data: interrupted } = await db
+    const { data: interrupted, error: interruptedError } = await db
       .from('broadcast_recipients')
-      .update({ status: 'failed', error_message: INTERRUPTED_MESSAGE, attempt_started_at: null })
+      .update({ status: 'failed', error_message: INTERRUPTED_MESSAGE, attempt_started_at: null,
+        next_attempt_at: null, queue_rate_limited: false, queue_error_at: new Date(now()).toISOString() })
       .eq('broadcast_id', broadcastId)
       .eq('status', 'pending')
       .not('attempt_started_at', 'is', null)
       .select('id');
+    if (interruptedError) throw new Error(`recipient recovery failed: ${interruptedError.message}`);
     result.recoveredInterrupted = interrupted?.length ?? 0;
 
     const { data: config } = await db
@@ -190,27 +228,24 @@ export async function drainBroadcast(
 
     const pacingMs = Math.ceil(1000 / sendRatePerSecond());
     let lastRenew = now();
-    let stop = false;
-
-    while (!stop && now() < deadlineMs) {
-      const dueBefore = new Date(now()).toISOString();
-      const { data: rows, error: rowsErr } = await db
-        .from('broadcast_recipients')
-        .select('id, attempt_count, template_params, contact:contacts(phone)')
-        .eq('broadcast_id', broadcastId)
-        .eq('status', 'pending')
-        .or(`next_attempt_at.is.null,next_attempt_at.lte.${dueBefore}`)
-        .order('created_at', { ascending: true })
-        .order('id', { ascending: true })
-        .limit(PAGE_SIZE);
-      if (rowsErr) throw new Error(`recipient load failed: ${rowsErr.message}`);
-      const page = (rows ?? []) as QueueRow[];
-      if (page.length === 0) break;
-
-      const eligibility = await loadBroadcastEligibility(db, broadcast.account_id, page.map(rowPhone));
-
+    if (now() < deadlineMs) {
+      const { data: claims, error: claimError } = await db.rpc('claim_whatsapp_batch', {
+        batch_limit: deps.batchSize ?? QUEUE_BATCH_SIZE, p_broadcast_id: broadcastId, p_claim_token: senderToken,
+      });
+      if (claimError) throw new Error(`batch claim failed: ${claimError.message}`);
+      const ids = ((claims ?? []) as { id: string }[]).map((row) => row.id);
+      result.claimed = ids.length;
+      const recipientsById = new Map<string, QueueRow>();
+      if (ids.length > 0) {
+        const { data: rows, error: rowsErr } = await db.from('broadcast_recipients')
+          .select('id, attempt_count, template_params, contact:contacts(phone)')
+          .eq('broadcast_id', broadcastId).eq('status', 'pending').in('id', ids);
+        if (rowsErr) throw new Error(`recipient load failed: ${rowsErr.message}`);
+        for (const row of (rows ?? []) as QueueRow[]) recipientsById.set(row.id, row);
+      }
+      const page = ids.map((id) => recipientsById.get(id)).filter((row): row is QueueRow => Boolean(row));
       for (const row of page) {
-        if (now() >= deadlineMs || isSendingPaused()) { stop = true; break; }
+        if (now() >= deadlineMs || isSendingPaused()) break;
         if (now() - lastRenew > LEASE_RENEW_MS) {
           await setLease(db, broadcastId, new Date(now()).toISOString());
           lastRenew = now();
@@ -218,33 +253,43 @@ export async function drainBroadcast(
 
         const phone = rowPhone(row);
         if (!isValidE164(phone)) {
-          await db.from('broadcast_recipients')
-            .update({ status: 'failed', error_message: 'No valid phone number on contact' }).eq('id', row.id);
-          result.failed++;
+          if (await updateRecipient(db, row.id, { status: 'failed', error_message: 'No valid phone number on contact',
+            next_attempt_at: null, queue_rate_limited: false, queue_error_at: new Date(now()).toISOString() })) result.failed++;
           continue;
         }
+        const eligibility = await loadBroadcastEligibility(db, broadcast.account_id, [phone]);
         const allowed = eligibility(phone);
         if (!allowed.eligible) {
-          await db.from('broadcast_recipients').update({
+          if (await updateRecipient(db, row.id, {
             status: 'failed',
             error_message: allowed.reason === 'excluded'
               ? 'Not sent: number is on the opt-out / exclusion list'
               : 'Not sent: no recorded consent for this contact',
-          }).eq('id', row.id);
-          result.failed++;
+            next_attempt_at: null,
+            queue_skipped_opt_out: allowed.reason === 'excluded',
+            queue_rate_limited: false,
+            queue_error_at: new Date(now()).toISOString(),
+          })) result.failed++;
           continue;
         }
 
+        if (now() >= deadlineMs) break;
         const attempt = (row.attempt_count ?? 0) + 1;
-        await db.from('broadcast_recipients')
-          .update({ attempt_started_at: new Date(now()).toISOString(), attempt_count: attempt })
-          .eq('id', row.id);
+        // An opt-out trigger can cancel the row after the consent read.
+        if (!await updateRecipient(db, row.id, {
+          attempt_started_at: new Date(now()).toISOString(), attempt_count: attempt,
+        })) continue;
+        if (now() >= deadlineMs) {
+          await updateRecipient(db, row.id, { attempt_started_at: null, attempt_count: attempt - 1 });
+          break;
+        }
 
         const params = Array.isArray(row.template_params)
           ? row.template_params.filter((p): p is string => typeof p === 'string')
           : [];
         let messageId: string | null = null;
         let lastErr: unknown = null;
+        const signal = AbortSignal.timeout(Math.max(1, Math.min(META_REQUEST_TIMEOUT_MS, deadlineMs - now())));
         for (const variant of phoneVariants(phone)) {
           try {
             const res = await send({
@@ -256,6 +301,7 @@ export async function drainBroadcast(
               template: resolved.row ?? undefined,
               params,
               messageParams,
+              signal,
             });
             messageId = res.messageId;
             lastErr = null;
@@ -268,41 +314,66 @@ export async function drainBroadcast(
         }
 
         if (messageId) {
-          await db.from('broadcast_recipients').update({
+          await updateRecipient(db, row.id, {
             status: 'sent', sent_at: new Date(now()).toISOString(), whatsapp_message_id: messageId,
             error_message: null, attempt_started_at: null, next_attempt_at: null,
-          }).eq('id', row.id);
+            queue_rate_limited: false, queue_error_at: null,
+          });
           result.sent++;
         } else {
           const kind = classifySendError(lastErr);
           const message = lastErr instanceof Error ? lastErr.message : 'Unknown error';
-          if (kind !== 'permanent' && attempt < MAX_ATTEMPTS) {
-            await db.from('broadcast_recipients').update({
-              error_message: `Retrying (attempt ${attempt} of ${MAX_ATTEMPTS} failed): ${message}`,
+          const rateLimited = kind === 'rate_limited';
+          const maxAttempts = rateLimited ? MAX_RATE_LIMIT_ATTEMPTS : MAX_ATTEMPTS;
+          const errorAt = new Date(now()).toISOString();
+          let rateLimitedUntil: string | null = null;
+          if (rateLimited) {
+            const backoff = 15 * 60_000 * 2 ** Math.min(rateLimitCount, 3);
+            rateLimitedUntil = new Date(now() + backoff).toISOString();
+            senderUpdate = {
+              cooldown_until: rateLimitedUntil,
+              rate_limit_code: lastErr instanceof MetaApiError ? lastErr.code ?? lastErr.httpStatus : null,
+              rate_limit_count: Math.min(rateLimitCount + 1, 4),
+            };
+            // Persist the pause even if the process dies while saving the recipient outcome.
+            const { error } = await db.from('broadcast_queue_senders').update(senderUpdate)
+              .eq('account_id', broadcast.account_id).eq('lease_token', senderToken);
+            if (error) throw new Error(`sender cooldown update failed: ${error.message}`);
+            senderUpdate = null;
+          }
+          if (kind !== 'permanent' && !signal.aborted && attempt < maxAttempts) {
+            await updateRecipient(db, row.id, {
+              error_message: `Retrying (attempt ${attempt} of ${maxAttempts} failed): ${message}`,
               attempt_started_at: null,
-              next_attempt_at: new Date(now() + backoffFor(attempt)).toISOString(),
-            }).eq('id', row.id);
+              next_attempt_at: rateLimitedUntil ?? new Date(now() + backoffFor(attempt)).toISOString(),
+              queue_rate_limited: rateLimited, queue_error_at: errorAt,
+            });
             result.retrying++;
-            // Meta is throttling this number/account: stop the pass and
-            // let the back-off and the next worker tick continue.
-            if (kind === 'rate_limited') { stop = true; break; }
           } else {
-            await db.from('broadcast_recipients').update({
-              status: 'failed', error_message: message, attempt_started_at: null, next_attempt_at: null,
-            }).eq('id', row.id);
+            await updateRecipient(db, row.id, {
+              status: 'failed', error_message: signal.aborted ? INTERRUPTED_MESSAGE : message,
+              attempt_started_at: null, next_attempt_at: null,
+              queue_rate_limited: rateLimited, queue_error_at: errorAt,
+            });
             result.failed++;
           }
+          if (rateLimited) break;
         }
 
-        await sleep(pacingMs);
+        await sleep(Math.min(pacingMs, Math.max(0, deadlineMs - now())));
       }
     }
 
-    const { count } = await db
+    if (!senderUpdate && rateLimitCount > 0 && result.sent > 0 && result.failed + result.retrying === 0) {
+      senderUpdate = { cooldown_until: null, rate_limit_code: null, rate_limit_count: 0 };
+    }
+
+    const { count, error: countError } = await db
       .from('broadcast_recipients')
       .select('id', { count: 'exact', head: true })
       .eq('broadcast_id', broadcastId)
       .eq('status', 'pending');
+    if (countError) throw new Error(`pending recipient count failed: ${countError.message}`);
     result.remaining = count ?? 0;
     if (result.remaining === 0) {
       await finalizeBroadcastStatus(db, broadcastId);
@@ -310,7 +381,20 @@ export async function drainBroadcast(
     }
     return result;
   } finally {
-    await setLease(db, broadcastId, null);
+    try {
+      if (senderAccount) {
+        const { error: releaseError } = await db.from('whatsapp_message_queue')
+          .update({ status: 'pending', claim_token: null, claimed_until: null })
+          .eq('broadcast_id', broadcastId).eq('claim_token', senderToken).eq('status', 'processing');
+        const { error } = await db.from('broadcast_queue_senders')
+          .update({ ...senderUpdate, lease_token: null, locked_until: null })
+          .eq('account_id', senderAccount).eq('lease_token', senderToken);
+        if (error) throw new Error(`sender lease release failed: ${error.message}`);
+        if (releaseError) throw new Error(`batch release failed: ${releaseError.message}`);
+      }
+    } finally {
+      await setLease(db, broadcastId, null);
+    }
   }
 }
 
@@ -337,11 +421,14 @@ export async function runQueueTick(
   if (error) throw new Error(`queue scan failed: ${error.message}`);
 
   const results: DrainResult[] = [];
+  let remainingBatch = QUEUE_BATCH_SIZE;
   for (const b of (data ?? []) as { id: string; status: string; scheduled_at: string | null }[]) {
-    if (now() >= deadlineMs) break;
+    if (now() >= deadlineMs || remainingBatch === 0) break;
     if (b.status === 'scheduled' && b.scheduled_at && Date.parse(b.scheduled_at) > now()) continue;
     try {
-      results.push(await drainBroadcast(db, b.id, deadlineMs, deps));
+      const result = await drainBroadcast(db, b.id, deadlineMs, { ...deps, batchSize: remainingBatch });
+      results.push(result);
+      remainingBatch -= result.claimed;
     } catch (err) {
       console.error(`[broadcast-queue] drain ${b.id} failed:`, err);
     }

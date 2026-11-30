@@ -11,7 +11,7 @@ vi.mock('@/lib/whatsapp/template-body', () => templateBody);
 
 const { MetaApiError } = await import('@/lib/whatsapp/meta-api');
 const {
-  drainBroadcast, runQueueTick, INTERRUPTED_MESSAGE, MAX_ATTEMPTS, QUEUE_LEASE_MS,
+  drainBroadcast, runQueueTick, INTERRUPTED_MESSAGE, MAX_ATTEMPTS, QUEUE_BATCH_SIZE, QUEUE_LEASE_MS,
 } = await import('./broadcast-queue');
 
 // ------------------------------------------------------------
@@ -34,6 +34,25 @@ function fakeDb(tables: Record<string, Row[]>) {
     return (r) => parts.some((f) => f(r));
   }
   const db = {
+    rpc(name: string, args: Record<string, unknown>) {
+      if (name === 'claim_whatsapp_batch') {
+        const due = (tables.broadcast_recipients ?? []).filter((row) => row.broadcast_id === args.p_broadcast_id &&
+          row.status === 'pending' && (row.next_attempt_at == null || Date.parse(String(row.next_attempt_at)) <= now()));
+        return Promise.resolve({ data: due.slice(0, Number(args.batch_limit)), error: null });
+      }
+      if (name !== 'claim_broadcast_queue_sender') throw new Error(`Unsupported RPC: ${name}`);
+      const senders = (tables.broadcast_queue_senders ??= []);
+      let sender = senders.find((row) => row.account_id === args.p_account_id);
+      if (!sender) {
+        sender = { account_id: args.p_account_id, rate_limit_count: 0 };
+        senders.push(sender);
+      }
+      if ([sender.locked_until, sender.cooldown_until].some((date) => Date.parse(String(date)) > now())) {
+        return { maybeSingle: async () => ({ data: null, error: null }) };
+      }
+      Object.assign(sender, { lease_token: args.p_token, locked_until: args.p_locked_until });
+      return { maybeSingle: async () => ({ data: { rate_limit_count: sender.rate_limit_count }, error: null }) };
+    },
     from(table: string) {
       const filters: ((r: Row) => boolean)[] = [];
       let mode: 'select' | 'update' = 'select';
@@ -150,17 +169,26 @@ describe('drainBroadcast', () => {
     expect(res).toMatchObject({ sent: 2, failed: 0, retrying: 0, remaining: 0, finished: true });
     expect(send).toHaveBeenCalledTimes(2);
     expect((send.mock.calls[0] as unknown[])[0]).toMatchObject({ phoneNumberId: 'pn', accessToken: 'dec:enc', to: '923000000000', params: ['Ali'] });
-    expect(sleep).toHaveBeenCalledWith(100); // default 10 msg/s
+    expect(sleep).toHaveBeenCalledWith(1200);
     expect(tables.broadcast_recipients.map((r) => r.status)).toEqual(['sent', 'sent']);
     expect(tables.broadcast_recipients[0]).toMatchObject({ attempt_started_at: null, attempt_count: 1, whatsapp_message_id: 'wamid.1' });
     expect(tables.broadcasts[0]).toMatchObject({ status: 'sent', delivery_locked_at: null });
   });
 
-  it('respects BROADCAST_MESSAGES_PER_SECOND', async () => {
-    process.env.BROADCAST_MESSAGES_PER_SECOND = '4';
+  it('allows a slower configured send rate', async () => {
+    process.env.BROADCAST_MESSAGES_PER_SECOND = '0.5';
     const { db } = world();
     await drainBroadcast(db, 'b1', T0 + 60_000, { send: async () => ({ messageId: 'w' }), sleep, now });
-    expect(sleep).toHaveBeenCalledWith(250);
+    expect(sleep).toHaveBeenCalledWith(2000);
+  });
+
+  it('caps each pass at 15 recipients and keeps the rest queued', async () => {
+    const { db, tables } = world({ recipients: Array.from({ length: QUEUE_BATCH_SIZE + 1 }, () => ({})) });
+    const send = vi.fn(async () => ({ messageId: 'w' }));
+    const res = await drainBroadcast(db, 'b1', T0 + 60_000, { send, sleep, now });
+    expect(send).toHaveBeenCalledTimes(15);
+    expect(res).toMatchObject({ sent: 15, remaining: 1, finished: false });
+    expect(tables.broadcast_recipients.at(-1)?.status).toBe('pending');
   });
 
   it('does nothing while another worker holds a fresh lease', async () => {
@@ -214,6 +242,34 @@ describe('drainBroadcast', () => {
     expect(send).toHaveBeenCalledTimes(1);
     expect(res).toMatchObject({ retrying: 1, remaining: 2 });
     expect(tables.broadcast_recipients[1]).toMatchObject({ status: 'pending', attempt_count: 0 });
+    expect(tables.broadcast_queue_senders[0]).toMatchObject({
+      cooldown_until: new Date(T0 + 15 * 60_000).toISOString(), rate_limit_code: 130429,
+    });
+  });
+
+  it.each([131048, 130429, 80007])('holds all campaigns on the same sender after Meta %i', async (code) => {
+    const { db, tables } = world();
+    tables.broadcasts.push({ ...tables.broadcasts[0], id: 'b2' });
+    const send = vi.fn(async () => { throw metaErr(code); });
+    await drainBroadcast(db, 'b1', T0 + 50_000, { send, sleep, now });
+    expect(await drainBroadcast(db, 'b2', T0 + 50_000, { send, sleep, now }))
+      .toMatchObject({ skipped: 'sender_unavailable' });
+    expect(send).toHaveBeenCalledTimes(1);
+
+    clock += 15 * 60_000;
+    await drainBroadcast(db, 'b1', clock + 50_000, { send, sleep, now });
+    expect(tables.broadcast_queue_senders[0].cooldown_until).toBe(new Date(T0 + 45 * 60_000).toISOString());
+  });
+
+  it('checks consent again when the next recipient opts out during a pass', async () => {
+    const { db, tables } = world();
+    const send = vi.fn(async () => {
+      tables.contact_exclusions.push({ account_id: 'acc', phone_normalized: tables.contacts[1].phone_normalized });
+      return { messageId: 'w' };
+    });
+    await drainBroadcast(db, 'b1', T0 + 50_000, { send, sleep, now });
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(tables.broadcast_recipients[1]).toMatchObject({ status: 'failed', queue_skipped_opt_out: true });
   });
 
   it('gives up after MAX_ATTEMPTS', async () => {
@@ -240,7 +296,7 @@ describe('drainBroadcast', () => {
 
   it('stops at the deadline and leaves the rest pending for the next tick', async () => {
     const { db, tables } = world({ recipients: [{}, {}, {}] });
-    const res = await drainBroadcast(db, 'b1', T0 + 150, { send: async () => ({ messageId: 'w' }), sleep, now });
+    const res = await drainBroadcast(db, 'b1', T0 + 1500, { send: async () => ({ messageId: 'w' }), sleep, now });
     expect(res.sent).toBe(2);
     expect(res).toMatchObject({ remaining: 1, finished: false });
     expect(tables.broadcasts[0]).toMatchObject({ status: 'sending', delivery_locked_at: null });
@@ -256,6 +312,16 @@ describe('drainBroadcast', () => {
 });
 
 describe('runQueueTick', () => {
+  it('shares the 15-message limit across campaigns in the same tick', async () => {
+    const { db, tables } = world({ recipients: Array.from({ length: 20 }, () => ({})) });
+    tables.broadcasts.push({ ...tables.broadcasts[0], id: 'b2' });
+    for (const row of tables.broadcast_recipients.slice(10)) row.broadcast_id = 'b2';
+    const send = vi.fn(async () => ({ messageId: 'w' }));
+    const results = await runQueueTick(db, T0 + 50_000, { send, sleep, now });
+    expect(results.map((result) => result.claimed)).toEqual([10, 5]);
+    expect(send).toHaveBeenCalledTimes(15);
+  });
+
   it('starts a scheduled broadcast once it is due, and leaves a future one alone', async () => {
     const { db, tables } = world({ recipients: [{}] });
     tables.broadcasts[0].status = 'scheduled';

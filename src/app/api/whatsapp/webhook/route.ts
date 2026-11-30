@@ -34,6 +34,7 @@ import {
 } from '@/lib/whatsapp/template-webhook'
 import { applyMessageStatus } from '@/lib/whatsapp/message-status-sync'
 import { handleOptKeyword } from '@/lib/contacts/opt-keywords'
+import { classifyOptKeyword } from '@/lib/contacts/consent'
 import { resolveConfigForPhoneNumber } from '@/lib/whatsapp/number-routing'
 
 // The `after()` callback in POST runs within this route's max duration.
@@ -895,16 +896,22 @@ async function processMessage(
   // STOP / START (contract requirement 3): maintain the exclusion list
   // and confirm. An opt keyword is answered here and nowhere else — it
   // counts as consumed, so no flow, automation or AI reply also fires.
-  const optHandled = interactiveReplyId
-    ? false
-    : await handleOptKeyword(supabaseAdmin(), {
+  const optText = message.type === 'text' ? message.text?.body
+    : message.type === 'button' ? message.button?.text
+    : message.type === 'interactive' && message.interactive?.type === 'button_reply'
+      ? message.interactive.button_reply?.title
+      : null
+  // Button labels can opt out. An ordinary flow button must not opt a user in.
+  const optHandled = (!interactiveReplyId || classifyOptKeyword(optText) === 'stop')
+    ? await handleOptKeyword(supabaseAdmin(), {
         accountId,
         userId: configOwnerUserId,
         contactId: contactRecord.id,
         conversationId: conversation.id,
         contactPhone: contactRecord.phone ?? '',
-        text: contentText ?? message.text?.body,
+        text: optText,
       })
+    : false
 
   // ============================================================
   // Flow runner dispatch.

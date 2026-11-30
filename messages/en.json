@@ -1064,6 +1064,21 @@
       "replied": "Replied",
       "unknown": "Unknown"
     },
+    "queue": {
+      "title": "Delivery queue",
+      "loading": "Loading queue status…",
+      "unavailable": "Queue status could not refresh.",
+      "pending": "Pending",
+      "processing": "Processing",
+      "sent": "Sent",
+      "failed": "Failed",
+      "skipped_opt_out": "Opted out",
+      "paused": "Sending is paused.",
+      "cooldown": "Meta rate limit ({code}). Next eligible send at {date}.",
+      "nextRetry": "Next retry at {date}.",
+      "errors": "Recent delivery errors",
+      "retryRateLimited": "Retry rate-limited ({count})"
+    },
     "detail": {
       "backToBroadcasts": "Back to Broadcasts",
       "notFound": "Broadcast not found",

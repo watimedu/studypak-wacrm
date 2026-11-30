@@ -62,7 +62,7 @@ export function broadcastEligibility(
  * stop sending" does not.
  */
 const STOP_WORDS = new Set([
-  'stop', 'stop all', 'unsubscribe', 'cancel', 'end', 'quit', 'opt out', 'optout', 'opt-out',
+  'stop', 'stop all', 'stop promotions', 'unsubscribe', 'cancel', 'end', 'quit', 'opt out', 'optout', 'opt-out',
   'remove', 'remove me', 'band karo', 'bnd karo', 'بند', 'بند کرو', 'بند کریں',
 ]);
 const START_WORDS = new Set(['start', 'subscribe', 'unstop', 'opt in', 'optin', 'opt-in']);

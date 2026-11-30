@@ -19,10 +19,10 @@ import { NextResponse, after } from 'next/server';
 import { requireRole, toErrorResponse } from '@/lib/auth/account';
 import { SCHEDULE_ERROR_MESSAGES, checkScheduledAt } from '@/lib/broadcast-schedule';
 import { supabaseServiceRole } from '@/lib/supabase/admin';
-import { drainBroadcast, isSendingPaused } from '@/lib/whatsapp/broadcast-queue';
+import { isSendingPaused } from '@/lib/whatsapp/broadcast-queue';
+import { startQueuePass } from '@/lib/whatsapp/start-broadcast-queue';
 
-export const maxDuration = 300;
-const PASS_BUDGET_MS = 240_000;
+export const maxDuration = 60;
 
 export async function POST(
   request: Request,
@@ -54,21 +54,23 @@ export async function POST(
       if (!check.ok) {
         return NextResponse.json({ error: SCHEDULE_ERROR_MESSAGES[check.reason] }, { status: 400 });
       }
-      const { error: schedErr } = await supabase
+      const { data: scheduled, error: schedErr } = await supabase
         .from('broadcasts')
         .update({ status: 'scheduled', scheduled_at: check.iso, updated_at: new Date().toISOString() })
         .eq('id', id)
-        .eq('status', 'draft');
+        .eq('status', 'draft').select('id');
       if (schedErr) return NextResponse.json({ error: 'Could not schedule broadcast' }, { status: 500 });
+      if (!scheduled?.length) return NextResponse.json({ error: 'Broadcast status changed' }, { status: 409 });
       return NextResponse.json({ scheduled: true, scheduledAt: check.iso }, { status: 202 });
     }
 
     if (broadcast.status !== 'sending' && broadcast.status !== 'scheduled') {
-      const { error: markErr } = await supabase
+      const { data: marked, error: markErr } = await supabase
         .from('broadcasts')
         .update({ status: 'sending', updated_at: new Date().toISOString() })
-        .eq('id', id);
+        .eq('id', id).eq('status', broadcast.status).select('id');
       if (markErr) return NextResponse.json({ error: 'Could not queue broadcast' }, { status: 500 });
+      if (!marked?.length) return NextResponse.json({ error: 'Broadcast status changed' }, { status: 409 });
     }
 
     if (isSendingPaused()) {
@@ -76,13 +78,7 @@ export async function POST(
     }
 
     const admin = supabaseServiceRole();
-    after(async () => {
-      try {
-        await drainBroadcast(admin, id, Date.now() + PASS_BUDGET_MS);
-      } catch (err) {
-        console.error(`[broadcast queue] first pass for ${id} failed:`, err);
-      }
-    });
+    after(() => startQueuePass(admin, id));
     return NextResponse.json({ queued: true }, { status: 202 });
   } catch (err) {
     return toErrorResponse(err);

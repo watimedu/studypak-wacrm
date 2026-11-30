@@ -19,10 +19,10 @@ import { NextResponse, after } from 'next/server';
 import { requireRole, toErrorResponse } from '@/lib/auth/account';
 import { SCHEDULE_ERROR_MESSAGES, checkScheduledAt } from '@/lib/broadcast-schedule';
 import { supabaseServiceRole } from '@/lib/supabase/admin';
-import { drainBroadcast, isSendingPaused } from '@/lib/whatsapp/broadcast-queue';
+import { isSendingPaused } from '@/lib/whatsapp/broadcast-queue';
+import { startQueuePass } from '@/lib/whatsapp/start-broadcast-queue';
 
-export const maxDuration = 300;
-const PASS_BUDGET_MS = 240_000;
+export const maxDuration = 60;
 
 const NOT_SCHEDULED = { error: 'This campaign is no longer scheduled' };
 
@@ -82,13 +82,7 @@ export async function POST(
       if (!data?.length) return NextResponse.json(NOT_SCHEDULED, { status: 409 });
       if (!isSendingPaused()) {
         const admin = supabaseServiceRole();
-        after(async () => {
-          try {
-            await drainBroadcast(admin, id, Date.now() + PASS_BUDGET_MS);
-          } catch (err) {
-            console.error(`[broadcast schedule] send-now pass for ${id} failed:`, err);
-          }
-        });
+        after(() => startQueuePass(admin, id));
       }
       return NextResponse.json({ queued: true }, { status: 202 });
     }
@@ -107,7 +101,7 @@ export async function POST(
       .from('broadcast_recipients')
       .delete()
       .eq('broadcast_id', id)
-      .eq('status', 'pending');
+      .or('status.eq.pending,queue_skipped_opt_out.eq.true');
     if (delErr) {
       console.error(`[broadcast schedule] cancel ${id}: recipients not removed:`, delErr.message);
     }

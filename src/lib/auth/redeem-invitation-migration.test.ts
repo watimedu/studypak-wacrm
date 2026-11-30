@@ -14,6 +14,9 @@ const tablesWithoutDomainData = new Set([
   "account_invitations",
   "member_presence",
   "pending_message_statuses",
+  "broadcast_queue_senders", // Temporary worker leases and cooldowns.
+  "whatsapp_message_queue", // Operational rows require a campaign recipient.
+  "whatsapp_opt_outs", // Mirrors contact_exclusions, which the RPC checks.
 ]);
 
 function accountScopedTables(): Set<string> {

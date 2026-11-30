@@ -5,7 +5,7 @@ on:
     branches: [main]
   schedule:
     # Recovery only. GitHub cron can be delayed by hours, so the active job
-    # below supplies the five-minute cadence and hands off before timeout.
+    # below supplies the one-minute cadence and hands off before timeout.
     - cron: '17 0 * * *'
   workflow_dispatch:
 
@@ -26,19 +26,22 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Run first worker tick
-        run: .github/scripts/run-broadcast-worker.sh
-
-      - name: Keep five-minute schedule alive
+      - name: Keep one-minute schedule alive
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           failures=0
-          for tick in $(seq 1 59); do
-            sleep 300
+          started=$SECONDS
+          tick=0
+          while (( SECONDS - started < 18000 )); do
+            tick=$((tick + 1))
+            next_tick=$((SECONDS + 60))
             if ! .github/scripts/run-broadcast-worker.sh; then
               failures=$((failures + 1))
               echo "Worker tick ${tick} failed; the next tick will retry." >&2
+            fi
+            if (( SECONDS < next_tick )); then
+              sleep "$((next_tick - SECONDS))"
             fi
           done
 

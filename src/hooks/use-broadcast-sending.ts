@@ -440,14 +440,10 @@ export function useBroadcastSending(): UseBroadcastSendingReturn {
       }
 
       setProgress(80);
-      const res = await fetch(`/api/whatsapp/broadcast/${broadcast.id}/queue`, {
+      const res = await fetch('/api/enqueue-campaign', {
         method: 'POST',
-        ...(payload.scheduledAt
-          ? {
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ scheduledAt: payload.scheduledAt }),
-            }
-          : {}),
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ broadcastId: broadcast.id, scheduledAt: payload.scheduledAt }),
       });
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
