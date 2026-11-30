@@ -14,10 +14,12 @@ interface FakeRow {
   whatsapp_message_id?: string;
 }
 
-function makeDb(rows: FakeRow[], options: { failUpdate?: boolean } = {}) {
+function makeDb(rows: FakeRow[], options: { failUpdate?: boolean; requeued?: boolean } = {}) {
   const updates: { filters: Record<string, unknown>; allowed: string[]; patch: Record<string, unknown> }[] = [];
   const latestQuery: Record<string, unknown> = {};
+  const rpc = vi.fn(async () => ({ data: Boolean(options.requeued), error: null }));
   const db = {
+    rpc,
     from(table: string) {
       expect(table).toBe('broadcast_recipients');
       return {
@@ -62,7 +64,7 @@ function makeDb(rows: FakeRow[], options: { failUpdate?: boolean } = {}) {
       };
     },
   } as unknown as SupabaseClient;
-  return { db, updates, latestQuery };
+  return { db, rpc, updates, latestQuery };
 }
 
 const NOW = new Date('2026-10-16T12:00:00.000Z');
@@ -106,6 +108,31 @@ describe('applyBroadcastRecipientStatus', () => {
     expect(updates[0].allowed).toEqual(['pending', 'sent']);
     expect(updates[0].patch.error_message).toBe('[131049] Blocked: ecosystem');
     expect(rows[0].status).toBe('delivered');
+  });
+
+  it('marks 131026 as failed without asking to requeue it', async () => {
+    const { db, rpc, updates } = makeDb([
+      { id: 'r1', status: 'sent', sent_at: null, whatsapp_message_id: 'wamid.1' },
+    ]);
+    await expect(applyBroadcastRecipientStatus(db, {
+      ...event('failed'), failure: { code: 131026, title: 'Message undeliverable', details: null },
+    })).resolves.toBe('updated');
+    expect(rpc).not.toHaveBeenCalled();
+    expect(updates[0].patch).toMatchObject({
+      status: 'failed', error_message: '[131026] Message undeliverable', next_attempt_at: null,
+    });
+  });
+
+  it('keeps a rate-limited delivery in the queue when retries remain', async () => {
+    const { db, rpc, updates } = makeDb([], { requeued: true });
+    await expect(applyBroadcastRecipientStatus(db, {
+      ...event('failed'), failure: { code: 131048, title: 'Rate limit hit', details: null },
+    })).resolves.toBe('updated');
+    expect(rpc).toHaveBeenCalledWith('requeue_whatsapp_delivery_failure', {
+      p_message_id: 'wamid.1', p_error_message: '[131048] Rate limit hit',
+      p_retry_seconds: [900, 1800, 3600, 7200], p_rate_limited: true,
+    });
+    expect(updates).toHaveLength(0);
   });
 
   it('skips unknown statuses without touching the database', async () => {

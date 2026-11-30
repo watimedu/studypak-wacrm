@@ -401,7 +401,9 @@ export default function BroadcastDetailPage() {
   const status = getBroadcastStatus(broadcast.status);
 
   const pendingCount = recipients.filter((r) => r.status === 'pending').length;
-  const retryableCount = recipients.filter((r) => r.status === 'failed' && !r.queue_skipped_opt_out).length;
+  const retryableCount = recipients.filter((r) =>
+    r.status === 'failed' && !r.queue_skipped_opt_out && !r.queue_undeliverable
+  ).length;
   // A campaign whose tab went away sits in 'sending' with recipients
   // still pending and nothing left to move them. Name that state rather
   // than leaving a permanently pulsing "sending" badge.

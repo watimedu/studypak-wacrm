@@ -1,6 +1,8 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 
 import { allowedPredecessors, isRecipientStatus } from '@/lib/broadcast-status';
+import { MAX_ATTEMPTS, RATE_LIMIT_BACKOFF_SECONDS, RETRY_BACKOFF_MS } from '@/lib/whatsapp/broadcast-queue';
+import { RATE_LIMIT_CODES, TEMPORARY_CODES } from '@/lib/whatsapp/meta-error-explain';
 
 export const BROADCAST_REPLY_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -18,6 +20,8 @@ export interface RecipientStatusEvent {
 }
 
 export type RecipientStatusOutcome = 'updated' | 'skipped' | 'error';
+
+const TEMPORARY_RETRY_SECONDS = RETRY_BACKOFF_MS.slice(0, MAX_ATTEMPTS - 1).map((ms) => ms / 1000);
 
 function failureMessage(failure: RecipientStatusFailure): string {
   return (
@@ -38,7 +42,32 @@ export async function applyBroadcastRecipientStatus(
   if (event.status === 'sent') update.sent_at = event.occurredAt;
   if (event.status === 'delivered') update.delivered_at = event.occurredAt;
   if (event.status === 'read') update.read_at = event.occurredAt;
-  if (event.failure) update.error_message = failureMessage(event.failure);
+  if (event.status === 'failed' && event.failure) {
+    const message = failureMessage(event.failure);
+    const rateLimited = RATE_LIMIT_CODES.has(event.failure.code);
+    const retryDelays = rateLimited ? RATE_LIMIT_BACKOFF_SECONDS
+      : TEMPORARY_CODES.has(event.failure.code) ? TEMPORARY_RETRY_SECONDS : null;
+    if (retryDelays) {
+      const { data: requeued, error } = await db.rpc('requeue_whatsapp_delivery_failure', {
+        p_message_id: event.whatsappMessageId,
+        p_error_message: message,
+        p_retry_seconds: retryDelays,
+        p_rate_limited: rateLimited,
+      });
+      if (error) {
+        console.error('Error requeueing failed broadcast delivery:', error);
+        return 'error';
+      }
+      if (requeued) return 'updated';
+    }
+    Object.assign(update, {
+      error_message: message,
+      queue_rate_limited: rateLimited,
+      queue_error_at: event.occurredAt,
+      attempt_started_at: null,
+      next_attempt_at: null,
+    });
+  }
 
   const { data, error } = await db
     .from('broadcast_recipients')

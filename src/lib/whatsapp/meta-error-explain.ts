@@ -82,6 +82,7 @@ const TOKEN_HINT =
 
 export const RATE_LIMIT_CODES = new Set([4, 17, 32, 613, 80007, 130429, 131048, 131056])
 export const TEMPORARY_CODES = new Set([1, 2, 131000, 133004, 133016])
+export const UNDELIVERABLE_CODE = 131026
 
 function isMetaErrorLike(err: unknown): err is MetaErrorLike {
   return (

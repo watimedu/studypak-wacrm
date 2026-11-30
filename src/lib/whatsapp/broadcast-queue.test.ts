@@ -167,6 +167,20 @@ beforeEach(() => { clock = T0; sleep.mockClear(); delete process.env.BROADCAST_S
 afterEach(() => { delete process.env.BROADCAST_MESSAGES_PER_SECOND; vi.unstubAllEnvs(); });
 
 describe('drainBroadcast', () => {
+  it('records 131026 as terminal even if the HTTP status would normally retry', async () => {
+    const { db, tables } = world();
+    const send = vi.fn()
+      .mockRejectedValueOnce(new MetaApiError('Message undeliverable', { code: 131026, httpStatus: 503 }))
+      .mockResolvedValueOnce({ messageId: 'wamid.other' });
+
+    expect(await drainBroadcast(db, 'b1', clock + 60_000, { send, sleep, now }))
+      .toMatchObject({ failed: 1, sent: 1, retrying: 0 });
+    expect(tables.broadcast_recipients[0]).toMatchObject({
+      status: 'failed', error_message: '[131026] Message undeliverable',
+      next_attempt_at: null, queue_rate_limited: false,
+    });
+  });
+
   it('waits for a rolling slot and resumes without manual action', async () => {
     vi.stubEnv('DAILY_MESSAGE_CAP', '1');
     const { db, tables } = world();

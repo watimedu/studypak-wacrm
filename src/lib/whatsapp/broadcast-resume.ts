@@ -157,6 +157,7 @@ export async function planBroadcastResume(
       .select('id, template_params, contact:contacts(phone)', { count: 'exact' })
       .eq('broadcast_id', broadcastId)
       .in('status', statuses)
+      .eq('queue_undeliverable', false)
       .eq('queue_skipped_opt_out', false);
     if (scope === 'rate_limited') query.eq('queue_rate_limited', true);
     const { data: rawRows, count, error: recError } = await query

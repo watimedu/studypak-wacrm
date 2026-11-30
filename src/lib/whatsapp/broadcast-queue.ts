@@ -34,7 +34,7 @@ import { randomUUID } from 'node:crypto';
 import { loadBroadcastEligibility } from '@/lib/contacts/consent-server';
 import { decrypt } from '@/lib/whatsapp/encryption';
 import { MetaApiError, sendTemplateMessage } from '@/lib/whatsapp/meta-api';
-import { RATE_LIMIT_CODES, TEMPORARY_CODES } from '@/lib/whatsapp/meta-error-explain';
+import { RATE_LIMIT_CODES, TEMPORARY_CODES, UNDELIVERABLE_CODE } from '@/lib/whatsapp/meta-error-explain';
 import {
   isValidE164,
   sanitizePhoneForMeta,
@@ -47,7 +47,8 @@ import { finalizeBroadcastStatus } from '@/lib/whatsapp/broadcast-core';
 export const QUEUE_LEASE_MS = 2 * 60 * 1000;
 export const LEASE_RENEW_MS = 30 * 1000;
 export const MAX_ATTEMPTS = 3;
-const MAX_RATE_LIMIT_ATTEMPTS = 5;
+export const RATE_LIMIT_BACKOFF_SECONDS = [900, 1800, 3600, 7200];
+const MAX_RATE_LIMIT_ATTEMPTS = RATE_LIMIT_BACKOFF_SECONDS.length + 1;
 export const QUEUE_BATCH_SIZE = 15;
 const MIN_PACING_MS = 1200;
 const META_REQUEST_TIMEOUT_MS = 10_000;
@@ -73,6 +74,7 @@ export type SendErrorKind = 'rate_limited' | 'transient' | 'permanent';
 /** Classify a send failure for the retry policy. */
 export function classifySendError(err: unknown): SendErrorKind {
   if (err instanceof MetaApiError) {
+    if (err.code === UNDELIVERABLE_CODE) return 'permanent';
     if (err.code !== null && RATE_LIMIT_CODES.has(err.code)) return 'rate_limited';
     if (err.httpStatus === 429) return 'rate_limited';
     if (err.code !== null && TEMPORARY_CODES.has(err.code)) return 'transient';
@@ -330,12 +332,13 @@ export async function drainBroadcast(
         } else {
           const kind = classifySendError(lastErr);
           const message = lastErr instanceof Error ? lastErr.message : 'Unknown error';
+          const undeliverable = lastErr instanceof MetaApiError && lastErr.code === UNDELIVERABLE_CODE;
           const rateLimited = kind === 'rate_limited';
           const maxAttempts = rateLimited ? MAX_RATE_LIMIT_ATTEMPTS : MAX_ATTEMPTS;
           const errorAt = new Date(now()).toISOString();
           let rateLimitedUntil: string | null = null;
           if (rateLimited) {
-            const backoff = 15 * 60_000 * 2 ** Math.min(rateLimitCount, 3);
+            const backoff = RATE_LIMIT_BACKOFF_SECONDS[Math.min(rateLimitCount, RATE_LIMIT_BACKOFF_SECONDS.length - 1)] * 1000;
             rateLimitedUntil = new Date(now() + backoff).toISOString();
             senderUpdate = {
               cooldown_until: rateLimitedUntil,
@@ -357,8 +360,11 @@ export async function drainBroadcast(
             });
             result.retrying++;
           } else {
+            const errorMessage = undeliverable
+              ? `[${UNDELIVERABLE_CODE}] ${message.replace(/^\(#131026\)\s*/, '')}`
+              : signal.aborted ? INTERRUPTED_MESSAGE : message;
             await updateRecipient(db, row.id, {
-              status: 'failed', error_message: signal.aborted ? INTERRUPTED_MESSAGE : message,
+              status: 'failed', error_message: errorMessage,
               attempt_started_at: null, next_attempt_at: null,
               queue_rate_limited: rateLimited, queue_error_at: errorAt,
             });

@@ -463,6 +463,7 @@ export interface BroadcastRecipient {
   replied_at?: string;
   error_message?: string;
   queue_skipped_opt_out?: boolean;
+  queue_undeliverable?: boolean;
   /**
    * Meta's message id, persisted when the broadcast send succeeds so
    * the webhook can mirror status updates back onto the recipient row.
