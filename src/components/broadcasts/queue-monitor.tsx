@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import { Radio } from 'lucide-react';
 import { useFormatter, useTranslations } from 'next-intl';
 import { Button } from '@/components/ui/button';
 import { DeliveryQueueTabs } from '@/components/broadcasts/delivery-queue-tabs';
@@ -138,9 +139,12 @@ export function QueueMonitor({
                 const count = key === 'sendingNow' ? plan?.sendingNow
                   : key === 'pending' ? (plan?.pending ?? status.counts.pending) : status.counts[key];
                 return (
-                  <div key={key} className="bg-muted rounded-lg p-3">
-                    <dt className="text-muted-foreground text-xs">{t(key)}</dt>
-                    <dd className="text-foreground text-lg font-semibold tabular-nums">{count === undefined ? '—' : format.number(count)}</dd>
+                  <div key={key} className={`rounded-lg p-3 ${key === 'sendingNow' ? 'bg-primary/10' : 'bg-muted'}`}>
+                    <dt className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                      {key === 'sendingNow' && <Radio aria-hidden="true" className="size-3.5 shrink-0 text-primary" />}
+                      {t(key)}
+                    </dt>
+                    <dd className="text-xl font-semibold tabular-nums text-foreground">{count === undefined ? '—' : format.number(count)}</dd>
                   </div>
                 );
               })}

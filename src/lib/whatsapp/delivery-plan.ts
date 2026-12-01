@@ -5,5 +5,5 @@ export interface DeliveryPlan {
   sendingNow: number;
   pending: number;
   undated: number;
-  days: { date: string; count: number }[];
+  days: { date: string; count: number; startsAt: string }[];
 }

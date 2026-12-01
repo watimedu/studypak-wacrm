@@ -73,7 +73,7 @@ export function estimateDeliveryPlans(inputs: ForecastInputs, spacing: number, p
     const date = day.format(sendAt);
     const last = plan.days.at(-1);
     if (last?.date === date) last.count++;
-    else plan.days.push({ date, count: 1 });
+    else plan.days.push({ date, count: 1, startsAt: new Date(sendAt).toISOString() });
     plan.undated--;
 
     selected.projected.push(sendAt + ROLLING_WINDOW);
@@ -101,8 +101,12 @@ export async function loadDeliveryPlans(db: SupabaseClient) {
     summary.undated += source.undated;
     for (const entry of source.days) {
       const existing = summary.days.find((item) => item.date === entry.date);
-      if (existing) existing.count += entry.count;
-      else summary.days.push({ ...entry });
+      if (existing) {
+        existing.count += entry.count;
+        if (entry.startsAt < existing.startsAt) existing.startsAt = entry.startsAt;
+      } else {
+        summary.days.push({ ...entry });
+      }
     }
     clients.set(campaign.accountId, summary);
   }
