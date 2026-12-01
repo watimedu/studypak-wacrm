@@ -7,6 +7,7 @@ import { Building2, Megaphone, MessageCircleMore, Users } from 'lucide-react';
 import {
   ActivityOverview,
   BroadcastsOverview,
+  DeliveryQueueOverview,
 } from '@/components/admin/admin-oversight';
 import { CollegesAdmin } from '@/components/admin/colleges-admin';
 import { Card, CardContent } from '@/components/ui/card';
@@ -14,7 +15,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useAuth } from '@/hooks/use-auth';
 import type { CollegeRef } from '@/lib/admin/oversight';
 
-type Tab = 'colleges' | 'broadcasts' | 'activity';
+type Tab = 'colleges' | 'broadcasts' | 'delivery' | 'activity';
 
 interface CollegeSummary extends CollegeRef {
   status: 'active' | 'pending' | 'suspended';
@@ -151,6 +152,7 @@ export default function AdminPage() {
         <TabsList className="w-full justify-start overflow-x-auto sm:w-auto">
           <TabsTrigger value="colleges">{t('tabColleges')}</TabsTrigger>
           <TabsTrigger value="broadcasts">{t('tabCampaigns')}</TabsTrigger>
+          <TabsTrigger value="delivery">{t('deliveryQueueTitle')}</TabsTrigger>
           <TabsTrigger value="activity">{t('tabActivity')}</TabsTrigger>
         </TabsList>
         <TabsContent value="colleges" className="mt-4">
@@ -159,6 +161,9 @@ export default function AdminPage() {
             onShowActivity={show('activity')}
             onChanged={() => setCollegesVersion((v) => v + 1)}
           />
+        </TabsContent>
+        <TabsContent value="delivery" className="mt-4">
+          <DeliveryQueueOverview colleges={colleges} collegeId={collegeId} onCollegeChange={setCollegeId} />
         </TabsContent>
         <TabsContent value="broadcasts" className="mt-4">
           <BroadcastsOverview

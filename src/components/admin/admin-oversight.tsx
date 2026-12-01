@@ -11,6 +11,7 @@ import { Activity, Briefcase, ChevronDown, Loader2, MessageSquare, Pause, Play, 
 import { useFormatter, useTranslations } from 'next-intl';
 
 import { Badge } from '@/components/ui/badge';
+import { DeliveryQueueTabs, type ClientDeliveryQueue } from '@/components/broadcasts/delivery-queue-tabs';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import {
@@ -176,6 +177,27 @@ function Loading() {
   return (
     <div className="flex items-center justify-center p-10 text-muted-foreground">
       <Loader2 className="h-5 w-5 animate-spin" />
+    </div>
+  );
+}
+
+export function DeliveryQueueOverview({ colleges, collegeId, onCollegeChange }: {
+  colleges: CollegeRef[];
+  collegeId: string;
+  onCollegeChange: (id: string) => void;
+}) {
+  const t = useTranslations('Admin');
+  const { data, loading, load } = useAdminList<ClientDeliveryQueue>('delivery-queue', 'queues', collegeId, {
+    refreshMs: BROADCAST_REFRESH_MS,
+  });
+  return (
+    <div className="space-y-4">
+      <Toolbar title={t('deliveryQueueTitle')} description={t('deliveryQueueDescription')}
+        colleges={colleges} collegeId={collegeId} onCollegeChange={onCollegeChange}
+        loading={loading} onRefresh={() => void load()} />
+      {data === null ? <Loading /> : data.length === 0
+        ? <p className="text-sm text-muted-foreground">{t('broadcastsEmpty')}</p>
+        : <DeliveryQueueTabs queues={data} />}
     </div>
   );
 }

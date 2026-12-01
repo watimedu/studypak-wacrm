@@ -3,6 +3,8 @@
 import { useEffect, useState } from 'react';
 import { useFormatter, useTranslations } from 'next-intl';
 import { Button } from '@/components/ui/button';
+import { DeliveryQueueTabs } from '@/components/broadcasts/delivery-queue-tabs';
+import type { DeliveryPlan } from '@/lib/whatsapp/delivery-plan';
 
 interface QueueStatus {
   counts: Record<
@@ -15,6 +17,7 @@ interface QueueStatus {
   rateLimitCode: number | null;
   rateLimitedFailed: number;
   dailyUsage?: { used: number; cap: number; remaining: number; verified: boolean; metaCap: number | null };
+  deliveryPlan: DeliveryPlan | null;
   recentErrors: {
     id: string;
     error_message: string;
@@ -80,6 +83,7 @@ export function QueueMonitor({
     : null;
   const cooldown = status?.isDelayedByRateLimit && retryTime;
   const dailyUsage = status?.dailyUsage;
+  const plan = status?.deliveryPlan;
 
   return (
     <section
@@ -116,80 +120,84 @@ export function QueueMonitor({
         <p className="text-muted-foreground text-sm">{t('loading')}</p>
       )}
       {status && (
-        <>
-          {dailyUsage && (!dailyUsage.verified || dailyUsage.metaCap === null) && (
-            <p className="text-muted-foreground text-xs">{t('quotaVerificationPending')}</p>
-          )}
-          <dl className="grid grid-cols-2 gap-2 sm:grid-cols-5">
-            {(
-              [
-                'pending',
-                'processing',
-                'sent',
-                'failed',
-                'skipped_opt_out',
-              ] as const
-            ).map((key) => (
-              <div key={key} className="bg-muted rounded-lg p-3">
-                <dt className="text-muted-foreground text-xs">{t(key)}</dt>
-                <dd className="text-foreground text-lg font-semibold tabular-nums">
-                  {format.number(status.counts[key])}
-                </dd>
-              </div>
-            ))}
-          </dl>
-          {status.isPaused ? (
-            <p role="status" className="text-muted-foreground text-sm">
-              {t('paused')}
-            </p>
-          ) : cooldown ? (
-            <p
-              role="status"
-              className="text-sm text-amber-700 dark:text-amber-300"
-            >
-              {t('cooldown', {
-                date: retryTime,
-                code: status.rateLimitCode ?? '—',
+        <DeliveryQueueTabs queues={plan ? [{ id: broadcastId, plan }] : []}>
+          <div className="space-y-4">
+            {dailyUsage && (!dailyUsage.verified || dailyUsage.metaCap === null) && (
+              <p className="text-muted-foreground text-xs">{t('quotaVerificationPending')}</p>
+            )}
+            <dl className="grid grid-cols-2 gap-2 sm:grid-cols-5">
+              {(
+                [
+                  'sendingNow',
+                  'pending',
+                  'sent',
+                  'failed',
+                  'skipped_opt_out',
+                ] as const
+              ).map((key) => {
+                const count = key === 'sendingNow' ? plan?.sendingNow
+                  : key === 'pending' ? (plan?.pending ?? status.counts.pending) : status.counts[key];
+                return (
+                  <div key={key} className="bg-muted rounded-lg p-3">
+                    <dt className="text-muted-foreground text-xs">{t(key)}</dt>
+                    <dd className="text-foreground text-lg font-semibold tabular-nums">{count === undefined ? '—' : format.number(count)}</dd>
+                  </div>
+                );
               })}
-            </p>
-          ) : dailyUsage?.remaining === 0 && status.counts.pending > 0 ? (
-            <p role="status" className="text-muted-foreground text-sm">
-              {t('dailyQuotaReached')}
-            </p>
-          ) : retryTime ? (
-            <p className="text-muted-foreground text-sm">
-              {t('nextRetry', { date: retryTime })}
-            </p>
-          ) : null}
-          {status.recentErrors.length > 0 && (
-            <details className="border-border rounded-lg border p-3">
-              <summary className="cursor-pointer text-sm font-medium">
-                {t('errors')}
-              </summary>
-              <ul className="divide-border mt-2 divide-y">
-                {status.recentErrors.map((row) => {
-                  const contact = Array.isArray(row.contact)
-                    ? row.contact[0]
-                    : row.contact;
-                  return (
-                    <li
-                      key={row.id}
-                      className="text-muted-foreground py-2 text-xs"
-                    >
-                      {contact?.phone && (
-                        <span className="text-foreground font-medium">
-                          {contact.phone}
-                          {' · '}
-                        </span>
-                      )}
-                      {row.error_message}
-                    </li>
-                  );
+            </dl>
+            {status.isPaused ? (
+              <p role="status" className="text-muted-foreground text-sm">
+                {t('paused')}
+              </p>
+            ) : cooldown ? (
+              <p
+                role="status"
+                className="text-sm text-amber-700 dark:text-amber-300"
+              >
+                {t('cooldown', {
+                  date: retryTime,
+                  code: status.rateLimitCode ?? '—',
                 })}
-              </ul>
-            </details>
-          )}
-        </>
+              </p>
+            ) : dailyUsage?.remaining === 0 && status.counts.pending > 0 ? (
+              <p role="status" className="text-muted-foreground text-sm">
+                {t('dailyQuotaReached')}
+              </p>
+            ) : retryTime ? (
+              <p className="text-muted-foreground text-sm">
+                {t('nextRetry', { date: retryTime })}
+              </p>
+            ) : null}
+            {status.recentErrors.length > 0 && (
+              <details className="border-border rounded-lg border p-3">
+                <summary className="cursor-pointer text-sm font-medium">
+                  {t('errors')}
+                </summary>
+                <ul className="divide-border mt-2 divide-y">
+                  {status.recentErrors.map((row) => {
+                    const contact = Array.isArray(row.contact)
+                      ? row.contact[0]
+                      : row.contact;
+                    return (
+                      <li
+                        key={row.id}
+                        className="text-muted-foreground py-2 text-xs"
+                      >
+                        {contact?.phone && (
+                          <span className="text-foreground font-medium">
+                            {contact.phone}
+                            {' · '}
+                          </span>
+                        )}
+                        {row.error_message}
+                      </li>
+                    );
+                  })}
+                </ul>
+              </details>
+            )}
+          </div>
+        </DeliveryQueueTabs>
       )}
     </section>
   );

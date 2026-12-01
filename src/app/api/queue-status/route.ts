@@ -4,6 +4,8 @@ import { requireRole, toErrorResponse } from '@/lib/auth/account';
 import { supabaseServiceRole } from '@/lib/supabase/admin';
 import { isSendingPaused } from '@/lib/whatsapp/broadcast-queue';
 import { getWhatsAppDailyUsage } from '@/lib/whatsapp/broadcast-daily-cap';
+import { loadDeliveryPlans } from '@/lib/whatsapp/delivery-forecast';
+import { EMPTY_DELIVERY_PLAN } from '@/lib/whatsapp/delivery-plan';
 import { POST as nudgeQueue } from '@/app/api/whatsapp/broadcast/[id]/queue/route';
 import { POST as retryQueue } from '@/app/api/whatsapp/broadcast/[id]/resume/route';
 
@@ -54,6 +56,7 @@ export async function GET(request: Request) {
       recent,
       sender,
       dailyUsage,
+      deliveryPlans,
     ] = await Promise.all([
       queueCount().eq('status', 'pending'),
       queueCount().eq('status', 'processing'),
@@ -86,6 +89,7 @@ export async function GET(request: Request) {
         .gt('cooldown_until', now)
         .maybeSingle(),
       getWhatsAppDailyUsage(admin, accountId),
+      loadDeliveryPlans(admin).catch(() => null),
     ]);
     for (const result of [
       pending,
@@ -134,6 +138,7 @@ export async function GET(request: Request) {
         rateLimitCode: cooldown ? (sender.data?.rate_limit_code ?? null) : null,
         rateLimitedFailed: rateLimitedFailedCount,
         dailyUsage,
+        deliveryPlan: deliveryPlans ? (deliveryPlans.campaigns.get(id) ?? EMPTY_DELIVERY_PLAN) : null,
         recentErrors: recent.data ?? [],
       },
       { headers: { 'Cache-Control': 'no-store' } }
