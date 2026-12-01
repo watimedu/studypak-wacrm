@@ -85,7 +85,7 @@ export async function GET(request: Request) {
         .eq('account_id', accountId)
         .gt('cooldown_until', now)
         .maybeSingle(),
-      getWhatsAppDailyUsage(admin),
+      getWhatsAppDailyUsage(admin, accountId),
     ]);
     for (const result of [
       pending,

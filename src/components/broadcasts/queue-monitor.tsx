@@ -14,7 +14,7 @@ interface QueueStatus {
   nextResumeAt: string | null;
   rateLimitCode: number | null;
   rateLimitedFailed: number;
-  dailyUsage?: { used: number; cap: number; remaining: number };
+  dailyUsage?: { used: number; cap: number; remaining: number; verified: boolean; metaCap: number | null };
   recentErrors: {
     id: string;
     error_message: string;
@@ -90,7 +90,9 @@ export function QueueMonitor({
         <h2 className="text-foreground text-sm font-semibold">{t('title')}</h2>
         {dailyUsage && (
           <span className="rounded-full border border-indigo-500/25 bg-indigo-500/10 px-2.5 py-1 text-xs font-medium text-indigo-700 dark:text-indigo-300">
-            {t('dailyQuota', { used: dailyUsage.used, cap: dailyUsage.cap })}
+            {dailyUsage.verified
+              ? t('dailyQuota', { used: dailyUsage.used, remaining: dailyUsage.remaining })
+              : t('dailyUsageUnverified', { used: dailyUsage.used })}
           </span>
         )}
         {onRetryRateLimited && !!status?.rateLimitedFailed && (
@@ -115,6 +117,9 @@ export function QueueMonitor({
       )}
       {status && (
         <>
+          {dailyUsage && (!dailyUsage.verified || dailyUsage.metaCap === null) && (
+            <p className="text-muted-foreground text-xs">{t('quotaVerificationPending')}</p>
+          )}
           <dl className="grid grid-cols-2 gap-2 sm:grid-cols-5">
             {(
               [

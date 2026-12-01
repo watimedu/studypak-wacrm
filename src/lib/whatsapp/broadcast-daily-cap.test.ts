@@ -23,13 +23,17 @@ describe('rolling WhatsApp cap configuration', () => {
 
   it('reports zero remaining when the configured cap is below recent usage', async () => {
     vi.stubEnv('DAILY_MESSAGE_CAP', '150');
-    const rpc = vi.fn().mockResolvedValue({ data: 200, error: null });
+    const rpc = vi.fn().mockResolvedValue({ data: [{ used: 200, cap: 150, remaining: 0, verified: true, meta_cap: 250 }], error: null });
     const db = { rpc } as unknown as SupabaseClient;
-    await expect(getWhatsAppDailyUsage(db)).resolves.toEqual({
+    await expect(getWhatsAppDailyUsage(db, 'account-a')).resolves.toEqual({
       used: 200,
       cap: 150,
       remaining: 0,
+      verified: true,
+      metaCap: 250,
     });
-    expect(rpc).toHaveBeenCalledWith('get_whatsapp_24h_usage');
+    expect(rpc).toHaveBeenCalledWith('get_whatsapp_portfolio_quota', {
+      p_account_id: 'account-a', p_default_cap: 150,
+    });
   });
 });

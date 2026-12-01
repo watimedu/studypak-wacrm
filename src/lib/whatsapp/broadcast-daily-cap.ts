@@ -9,13 +9,18 @@ export function getDailyMessageCap(): number {
   return Math.min(configured, MAX_UNVERIFIED_DAILY_CAP);
 }
 
-export async function getWhatsAppDailyUsage(db: SupabaseClient) {
-  const cap = getDailyMessageCap();
-  const { data, error } = await db.rpc('get_whatsapp_24h_usage');
+export async function getWhatsAppDailyUsage(db: SupabaseClient, accountId: string) {
+  const { data, error } = await db.rpc('get_whatsapp_portfolio_quota', {
+    p_account_id: accountId, p_default_cap: getDailyMessageCap(),
+  });
   if (error)
     throw new Error(`WhatsApp daily usage lookup failed: ${error.message}`);
-  if (typeof data !== 'number' || !Number.isInteger(data) || data < 0) {
+  const quota = data?.[0];
+  if (!quota || ![quota.used, quota.cap, quota.remaining].every((value) => Number.isInteger(value) && value >= 0)) {
     throw new Error('WhatsApp daily usage lookup returned an invalid count');
   }
-  return { used: data, cap, remaining: Math.max(0, cap - data) };
+  return {
+    used: Number(quota.used), cap: Number(quota.cap), remaining: Number(quota.remaining),
+    verified: quota.verified === true, metaCap: typeof quota.meta_cap === 'number' ? quota.meta_cap : null,
+  };
 }

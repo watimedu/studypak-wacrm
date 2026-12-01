@@ -98,6 +98,7 @@ export interface QueueDeps {
 
 export interface DrainResult {
   broadcastId: string;
+  accountId?: string;
   skipped?: 'locked' | 'not_due' | 'paused' | 'not_configured' | 'sender_unavailable';
   sent: number;
   claimed: number;
@@ -178,6 +179,7 @@ export async function drainBroadcast(
       .eq('id', broadcastId)
       .maybeSingle();
     if (bcErr || !broadcast) throw new Error(`broadcast ${broadcastId} not loadable`);
+    result.accountId = broadcast.account_id;
     if (broadcast.status === 'scheduled') {
       if (broadcast.scheduled_at && Date.parse(broadcast.scheduled_at) > now()) {
         return { ...result, skipped: 'not_due' };
@@ -228,10 +230,11 @@ export async function drainBroadcast(
     const messageParams = (broadcast.send_params ?? undefined) as SendTimeParams | undefined;
 
     const pacingMs = Math.ceil(1000 / sendRatePerSecond());
+    const dailyCap = getDailyMessageCap();
     let lastRenew = now();
     if (now() < deadlineMs) {
       const { data: claims, error: claimError } = await db.rpc('claim_whatsapp_batch', {
-        batch_limit: deps.batchSize ?? QUEUE_BATCH_SIZE, daily_cap: getDailyMessageCap(),
+        batch_limit: deps.batchSize ?? QUEUE_BATCH_SIZE, daily_cap: dailyCap,
         p_broadcast_id: broadcastId, p_claim_token: senderToken,
       });
       if (claimError) throw new Error(`batch claim failed: ${claimError.message}`);
@@ -284,6 +287,7 @@ export async function drainBroadcast(
         const attempt = (row.attempt_count ?? 0) + 1;
         const { data: started, error: startError } = await db.rpc('begin_whatsapp_queue_send', {
           p_recipient_id: row.id, p_claim_token: senderToken, p_phone: phone,
+          p_default_cap: dailyCap,
         });
         if (startError) throw new Error(`recipient attempt reservation failed: ${startError.message}`);
         if (!started) continue;

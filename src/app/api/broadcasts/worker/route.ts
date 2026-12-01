@@ -20,6 +20,7 @@ import { supabaseServiceRole } from '@/lib/supabase/admin';
 import { verifyGithubActionsToken } from '@/lib/github-actions-oidc';
 import { runQueueTick } from '@/lib/whatsapp/broadcast-queue';
 import { getWhatsAppDailyUsage } from '@/lib/whatsapp/broadcast-daily-cap';
+import { refreshWhatsAppPortfolioQuotas } from '@/lib/whatsapp/portfolio-quota-sync';
 import { pruneExpiredPendingMessageStatuses } from '@/lib/whatsapp/message-status-sync';
 
 export const maxDuration = 120;
@@ -54,13 +55,18 @@ export async function GET(request: Request) {
 
   try {
     const db = supabaseServiceRole();
+    const deadline = Date.now() + TICK_BUDGET_MS;
+    await refreshWhatsAppPortfolioQuotas(db).catch(() => {
+      console.error('[broadcast worker] WhatsApp portfolio verification failed');
+    });
     const [results] = await Promise.all([
-      runQueueTick(db, Date.now() + TICK_BUDGET_MS),
+      runQueueTick(db, deadline),
       pruneExpiredPendingMessageStatuses(db),
     ]);
     const worked = results.filter((r) => !r.skipped);
-    const dailyUsage = await getWhatsAppDailyUsage(db);
-    const dailyCapReached = dailyUsage.remaining === 0;
+    const activeAccounts = [...new Set(worked.flatMap((r) => r.accountId && r.remaining > 0 ? [r.accountId] : []))];
+    const quotas = await Promise.all(activeAccounts.map((id) => getWhatsAppDailyUsage(db, id)));
+    const dailyCapReached = quotas.length > 0 && quotas.every((quota) => quota.remaining === 0);
     const claimedWork = worked.some((r) => r.claimed > 0);
     return NextResponse.json({
       broadcasts: results.length,
@@ -69,11 +75,10 @@ export async function GET(request: Request) {
       retrying: worked.reduce((n, r) => n + r.retrying, 0),
       recoveredInterrupted: worked.reduce((n, r) => n + r.recoveredInterrupted, 0),
       dailyCapReached,
-      used24h: dailyUsage.used,
-      dailyCap: dailyUsage.cap,
+      ...(quotas.length === 1 ? { used24h: quotas[0].used, dailyCap: quotas[0].cap } : {}),
       ...(!claimedWork ? {
         message: dailyCapReached
-          ? `Rolling 24-hour cap (${dailyUsage.cap}) reached. Queued messages will resume as slots open.`
+          ? 'The active WhatsApp businesses have reached their rolling limits. Queued messages will resume as slots open.'
           : 'No messages were claimed this tick.',
       } : {}),
       results,

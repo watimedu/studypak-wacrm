@@ -18,6 +18,7 @@ vi.mock('@/lib/whatsapp/broadcast-queue', () => ({
 vi.mock('@/lib/whatsapp/broadcast-daily-cap', () => ({
   getWhatsAppDailyUsage: h.getWhatsAppDailyUsage,
 }));
+vi.mock('@/lib/whatsapp/portfolio-quota-sync', () => ({ refreshWhatsAppPortfolioQuotas: async () => {} }));
 
 vi.mock('@/lib/whatsapp/message-status-sync', () => ({
   pruneExpiredPendingMessageStatuses: h.pruneExpiredPendingMessageStatuses,
@@ -101,6 +102,7 @@ describe('GET /api/broadcasts/worker authentication', () => {
 
   it('reports that quota is full when a tick cannot claim work', async () => {
     process.env.CRON_SECRET = 'vercel-secret';
+    h.runQueueTick.mockResolvedValue([{ accountId: 'account-a', sent: 0, claimed: 0, failed: 0, retrying: 0, recoveredInterrupted: 0, remaining: 12 }]);
     h.getWhatsAppDailyUsage.mockResolvedValue({ used: 240, cap: 240, remaining: 0 });
     const response = await GET(new Request('http://x', {
       headers: { authorization: 'Bearer vercel-secret' },
