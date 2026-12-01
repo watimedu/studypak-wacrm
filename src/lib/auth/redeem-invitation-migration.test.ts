@@ -15,6 +15,7 @@ const tablesWithoutDomainData = new Set([
   "member_presence",
   "pending_message_statuses",
   "broadcast_queue_senders", // Temporary worker leases and cooldowns.
+  "whatsapp_portfolio_quotas", // Rebuildable Meta metadata for the guarded WhatsApp config.
   "whatsapp_message_queue", // Operational rows require a campaign recipient.
   "whatsapp_opt_outs", // Mirrors contact_exclusions, which the RPC checks.
 ]);
