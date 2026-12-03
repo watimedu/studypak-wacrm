@@ -374,9 +374,9 @@ export async function drainBroadcast(
             });
             result.failed++;
           }
-          // Definitive Meta rejections did not reach a recipient. An
-          // interrupted request or server error can still have reached Meta.
-          if (!signal.aborted && lastErr instanceof MetaApiError && lastErr.httpStatus >= 400 && lastErr.httpStatus < 500) {
+          // Meta's explicit undeliverable code is definitive regardless of
+          // HTTP status. Keep reservations for ambiguous send outcomes.
+          if (undeliverable || (!signal.aborted && lastErr instanceof MetaApiError && lastErr.httpStatus >= 400 && lastErr.httpStatus < 500)) {
             const { error } = await db.from('whatsapp_queue_daily_usage').delete()
               .eq('recipient_id', row.id).eq('claim_token', senderToken);
             if (error) throw new Error(`rejected message quota release failed: ${error.message}`);

@@ -167,7 +167,7 @@ beforeEach(() => { clock = T0; sleep.mockClear(); delete process.env.BROADCAST_S
 afterEach(() => { delete process.env.BROADCAST_MESSAGES_PER_SECOND; vi.unstubAllEnvs(); });
 
 describe('drainBroadcast', () => {
-  it('records 131026 as terminal even if the HTTP status would normally retry', async () => {
+  it('releases the reserved slot when Meta returns a terminal 131026 even with a 5xx response', async () => {
     const { db, tables } = world();
     const send = vi.fn()
       .mockRejectedValueOnce(new MetaApiError('Message undeliverable', { code: 131026, httpStatus: 503 }))
@@ -179,6 +179,7 @@ describe('drainBroadcast', () => {
       status: 'failed', error_message: '[131026] Message undeliverable',
       next_attempt_at: null, queue_rate_limited: false,
     });
+    expect(tables.whatsapp_queue_daily_usage.map(({ recipient_id }) => recipient_id)).toEqual(['r1']);
   });
 
   it('waits for a rolling slot and resumes without manual action', async () => {
