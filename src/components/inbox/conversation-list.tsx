@@ -12,7 +12,10 @@ import { cn } from "@/lib/utils";
 import type { Conversation, ConversationStatus, Tag } from "@/types";
 import { Search, ChevronDown, X, CheckSquare, Download, Loader2, Trash2 } from "lucide-react";
 import { toast } from "sonner";
+import { useAuth } from "@/hooks/use-auth";
 import { useCan } from "@/hooks/use-can";
+import { BulkConversationActions } from "@/components/inbox/bulk-conversation-actions";
+import { updateInboxConversations, type BulkConversationChange, type UpdatedConversation } from "@/lib/inbox/bulk-conversations";
 import {
   DeleteChatsDialog,
   toExportChat,
@@ -45,6 +48,7 @@ interface ConversationListProps {
   initialFilter?: InboxFilter;
   /** Chats deleted from the list's bulk actions. */
   onConversationsDeleted?: (ids: string[]) => void;
+  onBulkConversationsUpdated: (rows: UpdatedConversation[]) => void;
 }
 
 const STATUS_COLORS: Record<ConversationStatus, string> = {
@@ -62,16 +66,20 @@ export function ConversationList({
   resyncToken = 0,
   initialFilter = "all",
   onConversationsDeleted,
+  onBulkConversationsUpdated,
 }: ConversationListProps) {
   const t = useTranslations("Inbox.conversationList");
   const tActions = useTranslations("Inbox.chatActions");
+  const { accountId } = useAuth();
   const canExport = useCan("send-messages");
   const canDelete = useCan("edit-settings");
+  const viewOnly = useCan("view-only");
   const exportChats = useExportChats();
   // Bulk actions: "Select" turns the list into checkboxes.
   const [selectMode, setSelectMode] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
   const [exporting, setExporting] = useState(false);
+  const [bulkUpdating, setBulkUpdating] = useState(false);
   const [deleteIds, setDeleteIds] = useState<string[]>([]);
   
   const FILTER_OPTIONS: { label: string; value: InboxFilter }[] = useMemo(() => [
@@ -213,12 +221,14 @@ export function ConversationList({
   }, [conversations, filter, now, search, selectedTagIds, selectedCompany]);
 
   const toggleTag = useCallback((id: string) => {
+    setSelectedIds(new Set());
     setSelectedTagIds((prev) =>
       prev.includes(id) ? prev.filter((t) => t !== id) : [...prev, id]
     );
   }, []);
 
   const clearContactFilters = useCallback(() => {
+    setSelectedIds(new Set());
     setSelectedTagIds([]);
     setSelectedCompany(null);
   }, []);
@@ -228,6 +238,7 @@ export function ConversationList({
   const handleSearchChange = useCallback(
     (e: React.ChangeEvent<HTMLInputElement>) => {
       setSearch(e.target.value);
+      setSelectedIds(new Set());
     },
     []
   );
@@ -253,9 +264,34 @@ export function ConversationList({
     setSelectedIds(new Set());
   }, []);
 
+  const selectedChats = useMemo(() => filtered.filter((c) => selectedIds.has(c.id)), [filtered, selectedIds]);
+  const selectedCount = selectedChats.length;
+
+  async function handleBulkChange(change: BulkConversationChange) {
+    if (!accountId || !canExport || bulkUpdating || selectedCount === 0) return;
+    setBulkUpdating(true);
+    try {
+      const updated = await updateInboxConversations(createClient(), accountId, selectedChats.map((c) => c.id), change);
+      const updatedIds = new Set(updated.map((row) => row.id));
+      onBulkConversationsUpdated(updated);
+      setSelectedIds((prev) => new Set([...prev].filter((id) => !updatedIds.has(id))));
+      if (updated.length === selectedCount) {
+        toast.success(t("bulkUpdated", { count: updated.length }));
+      } else if (updated.length > 0) {
+        toast.warning(t("bulkPartial", { updated: updated.length, count: selectedCount }));
+      } else {
+        toast.error(t("bulkFailed"));
+      }
+    } catch {
+      toast.error(t("bulkFailed"));
+    } finally {
+      setBulkUpdating(false);
+    }
+  }
+
   // Export the ticked chats, or every chat the filters currently show.
   const handleExport = useCallback(async () => {
-    const chats = (selectMode ? filtered.filter((c) => selectedIds.has(c.id)) : filtered).map((c) =>
+    const chats = (selectMode ? selectedChats : filtered).map((c) =>
       toExportChat(c)
     );
     if (chats.length === 0) return;
@@ -268,9 +304,9 @@ export function ConversationList({
     } finally {
       setExporting(false);
     }
-  }, [exportChats, filtered, selectMode, selectedIds, tActions]);
+  }, [exportChats, filtered, selectMode, selectedChats, tActions]);
 
-  const allShownSelected = filtered.length > 0 && filtered.every((c) => selectedIds.has(c.id));
+  const allShownSelected = filtered.length > 0 && selectedCount === filtered.length;
 
   const activeFilter = FILTER_OPTIONS.find((o) => o.value === filter);
 
@@ -304,7 +340,10 @@ export function ConversationList({
               {FILTER_OPTIONS.map((opt) => (
                 <DropdownMenuItem
                   key={opt.value}
-                  onClick={() => setFilter(opt.value)}
+                  onClick={() => {
+                    setSelectedIds(new Set());
+                    setFilter(opt.value);
+                  }}
                   className={cn(
                     "text-sm",
                     filter === opt.value
@@ -378,7 +417,10 @@ export function ConversationList({
                 className="max-h-64 w-56 border-border bg-popover"
               >
                 <DropdownMenuItem
-                  onClick={() => setSelectedCompany(null)}
+                  onClick={() => {
+                    setSelectedIds(new Set());
+                    setSelectedCompany(null);
+                  }}
                   className={cn(
                     "text-sm",
                     selectedCompany === null
@@ -391,7 +433,10 @@ export function ConversationList({
                 {companies.map((co) => (
                   <DropdownMenuItem
                     key={co}
-                    onClick={() => setSelectedCompany(co)}
+                    onClick={() => {
+                      setSelectedIds(new Set());
+                      setSelectedCompany(co);
+                    }}
                     className={cn(
                       "text-sm",
                       selectedCompany === co
@@ -407,57 +452,57 @@ export function ConversationList({
           )}
         </div>
 
-        {/* Export / bulk select. Export without a selection takes every
-            chat the filters show. */}
-        {canExport && (
-          <div className="flex flex-wrap items-center gap-1 text-xs">
-            {selectMode ? (
-              <>
-                <span className="px-1 font-medium text-foreground">
-                  {t("selectedCount", { count: selectedIds.size })}
-                </span>
-                <button
-                  onClick={() =>
-                    setSelectedIds(allShownSelected ? new Set() : new Set(filtered.map((c) => c.id)))
-                  }
-                  className="rounded-md px-2 py-1 text-muted-foreground hover:bg-muted hover:text-foreground"
-                >
-                  {allShownSelected ? t("selectNone") : t("selectAllShown", { count: filtered.length })}
-                </button>
+        <div className="flex flex-wrap items-center gap-1 text-xs">
+          {selectMode ? (
+            <>
+              <span className="px-1 font-medium text-foreground">
+                {t("selectedCount", { count: selectedCount })}
+              </span>
+              <button
+                onClick={() => setSelectedIds(allShownSelected ? new Set() : new Set(filtered.map((c) => c.id)))}
+                disabled={bulkUpdating || filtered.length === 0}
+                className="rounded-md px-2 py-1 text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50"
+              >
+                {allShownSelected ? t("selectNone") : t("selectAllShown", { count: filtered.length })}
+              </button>
+              {canExport && (
                 <button
                   onClick={() => void handleExport()}
-                  disabled={exporting || selectedIds.size === 0}
+                  disabled={exporting || bulkUpdating || selectedCount === 0}
                   className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50"
                 >
                   {exporting ? <Loader2 className="h-3 w-3 animate-spin" /> : <Download className="h-3 w-3" />}
                   {t("export")}
                 </button>
-                {canDelete && (
-                  <button
-                    onClick={() => setDeleteIds(Array.from(selectedIds))}
-                    disabled={selectedIds.size === 0}
-                    className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-destructive hover:bg-destructive/10 disabled:opacity-50"
-                  >
-                    <Trash2 className="h-3 w-3" />
-                    {t("delete")}
-                  </button>
-                )}
+              )}
+              {canDelete && (
                 <button
-                  onClick={exitSelectMode}
-                  className="ml-auto rounded-md px-2 py-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+                  onClick={() => setDeleteIds(selectedChats.map((c) => c.id))}
+                  disabled={bulkUpdating || selectedCount === 0}
+                  className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-destructive hover:bg-destructive/10 disabled:opacity-50"
                 >
-                  {t("cancelSelect")}
+                  <Trash2 className="h-3 w-3" />
+                  {t("delete")}
                 </button>
-              </>
-            ) : (
-              <>
-                <button
-                  onClick={() => setSelectMode(true)}
-                  className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-muted-foreground hover:bg-muted hover:text-foreground"
-                >
-                  <CheckSquare className="h-3 w-3" />
-                  {t("select")}
-                </button>
+              )}
+              <button
+                onClick={exitSelectMode}
+                disabled={bulkUpdating}
+                className="ml-auto rounded-md px-2 py-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+              >
+                {t("cancelSelect")}
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                onClick={() => setSelectMode(true)}
+                className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+              >
+                <CheckSquare className="h-3 w-3" />
+                {t("select")}
+              </button>
+              {canExport && (
                 <button
                   onClick={() => void handleExport()}
                   disabled={exporting || filtered.length === 0}
@@ -467,8 +512,20 @@ export function ConversationList({
                   {exporting ? <Loader2 className="h-3 w-3 animate-spin" /> : <Download className="h-3 w-3" />}
                   {t("exportShown", { count: filtered.length })}
                 </button>
-              </>
-            )}
+              )}
+            </>
+          )}
+        </div>
+        {selectMode && (
+          <div className="space-y-2 rounded-lg border bg-muted/40 p-2">
+            <BulkConversationActions
+              key={accountId}
+              accountId={accountId}
+              disabled={!canExport || !accountId || selectedCount === 0 || bulkUpdating || exporting}
+              busy={bulkUpdating}
+              onChange={(change) => void handleBulkChange(change)}
+            />
+            {viewOnly && <p className="text-xs text-muted-foreground">{t("bulkReadOnly")}</p>}
           </div>
         )}
 
@@ -493,7 +550,10 @@ export function ConversationList({
             })}
             {selectedCompany && (
               <button
-                onClick={() => setSelectedCompany(null)}
+                onClick={() => {
+                  setSelectedIds(new Set());
+                  setSelectedCompany(null);
+                }}
                 className="inline-flex items-center gap-1 rounded-full bg-muted px-2 py-0.5 text-[11px] text-foreground hover:bg-muted/70"
               >
                 <span className="max-w-24 truncate">{selectedCompany}</span>
@@ -534,6 +594,7 @@ export function ConversationList({
                 isActive={!selectMode && conv.id === activeConversationId}
                 selectable={selectMode}
                 selected={selectedIds.has(conv.id)}
+                disabled={bulkUpdating}
                 onSelect={handleSelect}
                 t={t}
               />
@@ -560,6 +621,7 @@ interface ConversationItemProps {
   /** Bulk-select mode: show a checkbox; clicking toggles it. */
   selectable?: boolean;
   selected?: boolean;
+  disabled?: boolean;
   onSelect: (conversation: Conversation) => void;
   t: ReturnType<typeof useTranslations>;
 }
@@ -569,6 +631,7 @@ function ConversationItem({
   isActive,
   selectable = false,
   selected = false,
+  disabled = false,
   onSelect,
   t,
 }: ConversationItemProps) {
@@ -589,6 +652,7 @@ function ConversationItem({
   return (
     <button
       onClick={handleClick}
+      disabled={disabled}
       className={cn(
         "flex w-full items-start gap-3 px-3 py-3 text-left transition-colors hover:bg-muted/50",
         isActive && "border-l-2 border-primary bg-muted/70",
@@ -597,14 +661,12 @@ function ConversationItem({
       aria-pressed={selectable ? selected : undefined}
     >
       {selectable && (
-        <input
-          type="checkbox"
-          checked={selected}
-          readOnly
-          tabIndex={-1}
-          aria-hidden
-          className="mt-3 h-4 w-4 shrink-0 accent-primary"
-        />
+        <span aria-hidden="true" className={cn(
+          "mt-3 flex size-4 shrink-0 items-center justify-center rounded-sm border border-muted-foreground",
+          selected && "border-primary bg-primary text-primary-foreground",
+        )}>
+          {selected && <CheckSquare className="size-3.5" />}
+        </span>
       )}
       {/* Avatar */}
       <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-muted text-sm font-medium text-foreground">

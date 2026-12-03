@@ -12,6 +12,7 @@ import type { Conversation, Message, Contact, ConversationStatus } from "@/types
 import { useRealtime } from "@/hooks/use-realtime";
 import { ConversationList } from "@/components/inbox/conversation-list";
 import { parseInboxFilter } from "@/lib/inbox/inbox-filters";
+import type { UpdatedConversation } from "@/lib/inbox/bulk-conversations";
 import { MessageThread } from "@/components/inbox/message-thread";
 import { ContactSidebar } from "@/components/inbox/contact-sidebar";
 import { toast } from "sonner";
@@ -568,6 +569,18 @@ function InboxPageInner() {
     [activeConversation]
   );
 
+  const handleBulkConversationsUpdated = useCallback((rows: UpdatedConversation[]) => {
+    if (rows.length === 0) return;
+    const byId = new Map(rows.map((row) => [row.id, row]));
+    const applyUpdate = (conversation: Conversation): Conversation => {
+      const row = byId.get(conversation.id);
+      if (!row || Date.parse(row.updated_at) < Date.parse(conversation.updated_at)) return conversation;
+      return { ...conversation, ...row, assigned_agent_id: row.assigned_agent_id ?? undefined };
+    };
+    setConversations((current) => current.map(applyUpdate));
+    setActiveConversation((current) => current && applyUpdate(current));
+  }, []);
+
   // On mobile (<lg) we show a SINGLE pane — either the list or the
   // thread — rather than cramming both side-by-side. Selecting a
   // conversation slides the thread in; the thread's back button pops
@@ -606,6 +619,7 @@ function InboxPageInner() {
             resyncToken={resyncToken}
             initialFilter={parseInboxFilter(searchParams.get("filter"))}
             onConversationsDeleted={handleConversationsDeleted}
+            onBulkConversationsUpdated={handleBulkConversationsUpdated}
           />
         </div>
 

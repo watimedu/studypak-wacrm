@@ -359,7 +359,15 @@
       "exportShown": "Export {count, number} {count, plural, =1 {chat} other {chats}}",
       "exportShownHint": "Download every chat the filters show as a CSV (Excel)",
       "delete": "Delete",
-      "cancelSelect": "Cancel"
+      "cancelSelect": "Cancel",
+      "changeStatus": "Cambiar estado",
+      "bulkReadOnly": "Tu rol permite ver conversaciones. Para cambiarlas necesitas permiso de edición.",
+      "loadingTeammates": "Cargando equipo…",
+      "teammatesFailed": "No se pudo cargar el equipo.",
+      "updating": "Actualizando…",
+      "bulkUpdated": "{count, plural, one {# conversación actualizada.} other {# conversaciones actualizadas.}}",
+      "bulkPartial": "Se actualizaron {updated, number} de {count, number} conversaciones. Vuelve a intentarlo con la selección restante.",
+      "bulkFailed": "No se pudieron actualizar las conversaciones seleccionadas. Vuelve a intentarlo."
     },
     "messageThread": {
       "backToConversations": "Volver a las conversaciones",
