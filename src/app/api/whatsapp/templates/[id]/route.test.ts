@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+vi.mock('@/lib/supabase/admin', () => ({ supabaseServiceRole: () => supabaseMock }))
+
 // ---------------------------------------------------------------------------
 // Regression coverage for GHSA-m4fx-g6pr-hrw8 (WACRM-002 / WACRM-003), the
 // last surface named by GHSA-hxp9-37p2-rvxv.

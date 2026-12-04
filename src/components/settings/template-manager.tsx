@@ -1,5 +1,6 @@
 'use client';
 
+import { browserMediaUrl } from "@/lib/storage/media-reference";
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import {
@@ -883,7 +884,7 @@ export function TemplateManager() {
                   {form.header_format === 'image' && form.header_media_url && (
                     // eslint-disable-next-line @next/next/no-img-element
                     <img
-                      src={form.header_media_url}
+                      src={browserMediaUrl(form.header_media_url)}
                       alt={t('headerSampleAlt')}
                       className="max-h-28 rounded-md border border-border object-contain"
                     />

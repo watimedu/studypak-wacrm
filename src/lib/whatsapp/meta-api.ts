@@ -11,6 +11,9 @@
 
 import { isBusinessScopedUserId } from './wa-identity'
 import { getT } from '@/lib/i18n/translate'
+import { signMediaForMeta } from '@/lib/storage/sign-media'
+import { INTERACTIVE_LIMITS } from './interactive-limits'
+export { INTERACTIVE_LIMITS } from './interactive-limits'
 
 const ti = getT('Validation.interactive')
 
@@ -426,6 +429,7 @@ export async function sendTextMessage(
 export type MediaKind = 'image' | 'video' | 'document' | 'audio'
 
 export interface SendMediaMessageArgs {
+  accountId?: string
   phoneNumberId: string
   accessToken: string
   to: string
@@ -461,7 +465,7 @@ export async function sendMediaMessage(
   // Audio accepts neither caption nor filename per Meta's spec — adding
   // either yields a 400. image/video/document accept a caption; only
   // document accepts a filename.
-  const media: Record<string, unknown> = { link }
+  const media: Record<string, unknown> = { link: await signMediaForMeta(link, args.accountId) }
   if (caption && kind !== 'audio') media.caption = caption
   if (kind === 'document' && filename) media.filename = filename
 
@@ -495,6 +499,7 @@ import {
 } from './template-send-builder'
 
 export interface SendTemplateMessageArgs {
+  accountId?: string
   phoneNumberId: string
   accessToken: string
   to: string
@@ -559,12 +564,14 @@ export async function sendTemplateMessage(
   }
 
   if (template) {
+    const headerUrl = messageParams?.headerMediaUrl ?? template.header_media_url;
     const components = buildSendComponents(template, {
       // Legacy callers pass body values in `params`; fold them into
       // `messageParams.body` so the new path covers them too.
       body: messageParams?.body ?? params,
       headerText: messageParams?.headerText,
-      headerMediaUrl: messageParams?.headerMediaUrl,
+      headerMediaUrl: headerUrl && !messageParams?.headerMediaId
+        ? await signMediaForMeta(headerUrl, args.accountId) : messageParams?.headerMediaUrl,
       headerMediaId: messageParams?.headerMediaId,
       buttonParams: messageParams?.buttonParams,
     })
@@ -948,25 +955,6 @@ export async function sendTypingIndicator(
 // limits BEFORE the network call so the failure mode is a
 // developer-facing error rather than a customer-facing one.
 
-/**
- * Meta limits for interactive messages, hard-coded so violations
- * fail at build/save time rather than as a 400 from the Meta API
- * mid-conversation. See:
- *   https://developers.facebook.com/docs/whatsapp/cloud-api/messages/interactive-reply-buttons-messages
- *   https://developers.facebook.com/docs/whatsapp/cloud-api/messages/interactive-list-messages
- */
-export const INTERACTIVE_LIMITS = {
-  maxButtons: 3,
-  buttonTitleMaxLength: 20,
-  maxListSections: 10,
-  maxListRowsTotal: 10,
-  listRowTitleMaxLength: 24,
-  listRowDescriptionMaxLength: 72,
-  bodyMaxLength: 1024,
-  footerMaxLength: 60,
-  headerTextMaxLength: 60,
-} as const
-
 export interface InteractiveButton {
   /** Stable id sent back in the webhook when tapped (≤ 256 chars). */
   id: string
@@ -1230,6 +1218,7 @@ function validateInteractiveHeaderFooter(
 export interface GetMediaUrlArgs {
   mediaId: string
   accessToken: string
+  phoneNumberId?: string
 }
 
 /**
@@ -1245,8 +1234,10 @@ export interface GetMediaUrlArgs {
 export async function getMediaUrl(
   args: GetMediaUrlArgs
 ): Promise<{ url: string; mimeType: string; fileSize: number | null }> {
-  const { mediaId, accessToken } = args
-  const response = await fetch(`${META_API_BASE}/${mediaId}`, {
+  const { mediaId, accessToken, phoneNumberId } = args
+  const url = new URL(`${META_API_BASE}/${encodeURIComponent(mediaId)}`)
+  if (phoneNumberId) url.searchParams.set('phone_number_id', phoneNumberId)
+  const response = await fetch(url.toString(), {
     headers: { Authorization: `Bearer ${accessToken}` },
   })
   if (!response.ok) {

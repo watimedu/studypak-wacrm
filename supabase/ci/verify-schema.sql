@@ -169,6 +169,10 @@ BEGIN
     RAISE EXCEPTION 'the WhatsApp queue or daily cap did not apply';
   END IF;
 
+  IF EXISTS (SELECT 1 FROM storage.buckets WHERE id IN ('avatars', 'chat-media', 'flow-media') AND public) THEN
+    RAISE EXCEPTION 'a CRM media bucket is still public';
+  END IF;
+
   RAISE NOTICE 'schema verification passed';
 END
 $$;

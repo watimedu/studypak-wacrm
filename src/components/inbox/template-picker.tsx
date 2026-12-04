@@ -1,5 +1,6 @@
 "use client";
 
+import { browserMediaUrl } from "@/lib/storage/media-reference";
 import { useEffect, useMemo, useState } from "react";
 import { createClient } from "@/lib/supabase/client";
 import type { MessageTemplate } from "@/types";
@@ -324,7 +325,7 @@ export function TemplatePicker({
                 {mediaKind === "image" && previewMedia && (
                   // eslint-disable-next-line @next/next/no-img-element
                   <img
-                    src={previewMedia}
+                    src={browserMediaUrl(previewMedia)}
                     alt=""
                     className="max-h-32 rounded border border-border object-contain"
                   />

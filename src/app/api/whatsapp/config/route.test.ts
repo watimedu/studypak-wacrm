@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+vi.mock('@/lib/supabase/admin', () => ({ supabaseServiceRole: () => supabaseMock }))
+
 let callerRole = 'admin'
 let signedIn = true
 

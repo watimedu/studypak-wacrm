@@ -15,15 +15,8 @@ vi.mock('next/server', () => ({
   },
 }))
 
-vi.mock('@/lib/auth/account', () => ({
-  getCurrentAccount: async () => {
-    throw new Error('not used')
-  },
-  requireRole: async () => ({
-    accountId: 'acc-1',
-    userId: 'user-1',
-    role: 'admin',
-    supabase: {
+function makeCredentialsDb() {
+  return {
       from: () => ({
         select: () => ({
           eq: () => ({
@@ -37,7 +30,20 @@ vi.mock('@/lib/auth/account', () => ({
           },
         }),
       }),
-    },
+    }
+}
+
+vi.mock('@/lib/supabase/admin', () => ({ supabaseServiceRole: makeCredentialsDb }))
+
+vi.mock('@/lib/auth/account', () => ({
+  getCurrentAccount: async () => {
+    throw new Error('not used')
+  },
+  requireRole: async () => ({
+    accountId: 'acc-1',
+    userId: 'user-1',
+    role: 'admin',
+    supabase: makeCredentialsDb(),
   }),
   toErrorResponse: (err: unknown) => ({
     body: { error: err instanceof Error ? err.message : 'error' },

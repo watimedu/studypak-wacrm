@@ -1,3 +1,4 @@
+import { supabaseServiceRole } from '@/lib/supabase/admin'
 import { NextResponse } from 'next/server'
 import {
   ForbiddenError,
@@ -137,7 +138,7 @@ export async function PATCH(
     }
 
     if (!isDryRun()) {
-      const { data: config, error: configError } = await supabase
+      const { data: config, error: configError } = await supabaseServiceRole()
         .from('whatsapp_config')
         .select('*')
         .eq('account_id', accountId)
@@ -154,7 +155,7 @@ export async function PATCH(
       // handle on every edit (Meta replaces components wholesale). Derive
       // from header_media_url.
       try {
-        await ensureMediaHeaderHandle(payload, accessToken)
+        await ensureMediaHeaderHandle(payload, accessToken, { accountId })
       } catch (e) {
         return NextResponse.json(
           { error: e instanceof Error ? e.message : t('templates.headerUploadFailed') },
@@ -265,7 +266,7 @@ export async function DELETE(
     }
 
     if (existing.meta_template_id && !isDryRun()) {
-      const { data: config, error: configError } = await supabase
+      const { data: config, error: configError } = await supabaseServiceRole()
         .from('whatsapp_config')
         .select('*')
         .eq('account_id', accountId)

@@ -303,6 +303,7 @@ export async function deliverBroadcast(
     for (const variant of variants) {
       try {
         const result = await sendTemplateMessage({
+          accountId: plan.accountId,
           phoneNumberId: plan.phoneNumberId,
           accessToken: plan.accessToken,
           to: variant,

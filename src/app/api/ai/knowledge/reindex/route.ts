@@ -1,3 +1,4 @@
+import { supabaseServiceRole } from '@/lib/supabase/admin'
 import { NextResponse } from 'next/server'
 import { requireRole, toErrorResponse } from '@/lib/auth/account'
 import { checkRateLimit, rateLimitResponse, RATE_LIMITS } from '@/lib/rate-limit'
@@ -35,7 +36,7 @@ export async function POST() {
     }
 
     const { key: embeddingsApiKey, corrupt } = await loadEmbeddingsKey(
-      supabase,
+      supabaseServiceRole(),
       accountId,
     )
     // The whole point of Reindex is usually to backfill embeddings — so

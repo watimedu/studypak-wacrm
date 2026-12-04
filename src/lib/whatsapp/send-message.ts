@@ -191,7 +191,8 @@ export function validateSendMessageParams(params: {
 export async function sendMessageToConversation(
   db: SupabaseClient,
   accountId: string,
-  params: SendMessageParams
+  params: SendMessageParams,
+  credentialsDb = db,
 ): Promise<SendMessageResult> {
   const {
     conversationId,
@@ -261,7 +262,7 @@ export async function sendMessageToConversation(
   const sanitizedPhone = hasValidPhone ? sendTarget : '';
 
   // WhatsApp config, account-scoped.
-  const { data: config, error: configError } = await db
+  const { data: config, error: configError } = await credentialsDb
     .from('whatsapp_config')
     .select('*')
     .eq('account_id', accountId)
@@ -279,7 +280,7 @@ export async function sendMessageToConversation(
 
   // Self-heal legacy CBC ciphertexts. Fire-and-forget; idempotent.
   if (isLegacyFormat(config.access_token)) {
-    void db
+    void credentialsDb
       .from('whatsapp_config')
       .update({ access_token: encrypt(accessToken) })
       .eq('id', config.id)
@@ -348,6 +349,7 @@ export async function sendMessageToConversation(
   const attempt = async (phone: string): Promise<string> => {
     if (messageType === 'template') {
       const result = await sendTemplateMessage({
+        accountId,
         phoneNumberId: config.phone_number_id,
         accessToken,
         to: phone,
@@ -362,6 +364,7 @@ export async function sendMessageToConversation(
     }
     if (isMediaKind) {
       const result = await sendMediaMessage({
+        accountId,
         phoneNumberId: config.phone_number_id,
         accessToken,
         to: phone,

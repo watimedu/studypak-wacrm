@@ -1,5 +1,6 @@
 "use client";
 
+import { browserMediaUrl } from "@/lib/storage/media-reference";
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { createClient } from "@/lib/supabase/client";
 import {
@@ -672,7 +673,7 @@ function ConversationItem({
       <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-muted text-sm font-medium text-foreground">
         {contact?.avatar_url ? (
           <img
-            src={contact.avatar_url}
+            src={browserMediaUrl(contact.avatar_url)}
             alt={displayName}
             className="h-10 w-10 rounded-full object-cover"
           />

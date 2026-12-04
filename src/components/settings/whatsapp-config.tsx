@@ -81,7 +81,7 @@ export function WhatsAppConfig() {
   const [testing, setTesting] = useState(false);
   const [resetting, setResetting] = useState(false);
   const [showToken, setShowToken] = useState(false);
-  const [config, setConfig] = useState<WhatsAppConfigType | null>(null);
+  const [config, setConfig] = useState<Pick<WhatsAppConfigType, 'id' | 'phone_number_id' | 'waba_id' | 'registered_at' | 'last_registration_error' | 'mirror_inbound_media'> | null>(null);
   const [connectionStatus, setConnectionStatus] = useState<ConnectionStatus>('unknown');
   const [resetReason, setResetReason] = useState<ResetReason>(null);
   const [statusMessage, setStatusMessage] = useState<string>('');
@@ -151,7 +151,7 @@ export function WhatsAppConfig() {
       // remains accurate.
       const { data, error } = await supabase
         .from('whatsapp_config')
-        .select('*')
+        .select('id, phone_number_id, waba_id, registered_at, last_registration_error, mirror_inbound_media')
         .eq('account_id', acctId)
         .maybeSingle();
 
@@ -167,7 +167,7 @@ export function WhatsAppConfig() {
         // Same treatment as the access token: the row carries the encrypted
         // value, which is enough to know one exists. Show a mask instead of
         // an empty box so nobody concludes the token was never saved.
-        setVerifyToken(data.verify_token ? MASKED_TOKEN : '');
+        setVerifyToken('');
         setVerifyEdited(false);
         setPin('');
         setTokenEdited(false);
@@ -194,6 +194,7 @@ export function WhatsAppConfig() {
           const res = await fetch('/api/whatsapp/config', { method: 'GET' });
           const payload = await res.json();
 
+          if (payload.has_verify_token) setVerifyToken(MASKED_TOKEN);
           if (payload.connected) {
             setConnectionStatus('connected');
             setResetReason(null);
@@ -820,7 +821,7 @@ export function WhatsAppConfig() {
                 className="bg-muted border-border text-foreground placeholder:text-muted-foreground"
               />
               <p className="text-xs text-muted-foreground">
-                {config?.verify_token && !verifyEdited
+                {verifyToken === MASKED_TOKEN && !verifyEdited
                   ? t('webhookVerifyTokenSaved')
                   : t('webhookVerifyTokenHint')}
               </p>

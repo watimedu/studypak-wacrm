@@ -3,6 +3,20 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 let storedConfig: Record<string, unknown> | null = null
 const getPhoneNumberHealth = vi.fn()
 
+function makeCredentialsDb() {
+  return {
+        from: () => {
+          const b: Record<string, unknown> = {}
+          b.select = () => b
+          b.eq = () => b
+          b.maybeSingle = async () => ({ data: storedConfig, error: null })
+          return b
+        },
+      }
+}
+
+vi.mock('@/lib/supabase/admin', () => ({ supabaseServiceRole: makeCredentialsDb }))
+
 vi.mock('@/lib/auth/account', async () => {
   const actual = await vi.importActual<typeof import('@/lib/auth/account')>('@/lib/auth/account')
   return {
@@ -12,15 +26,7 @@ vi.mock('@/lib/auth/account', async () => {
       accountId: 'acct-1',
       role: 'viewer',
       account: { id: 'acct-1', name: 'Acme' },
-      supabase: {
-        from: () => {
-          const b: Record<string, unknown> = {}
-          b.select = () => b
-          b.eq = () => b
-          b.maybeSingle = async () => ({ data: storedConfig, error: null })
-          return b
-        },
-      },
+      supabase: makeCredentialsDb(),
     })),
   }
 })

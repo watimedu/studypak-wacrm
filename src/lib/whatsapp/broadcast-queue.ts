@@ -307,6 +307,7 @@ export async function drainBroadcast(
         const signal = AbortSignal.timeout(Math.max(1, Math.min(META_REQUEST_TIMEOUT_MS, deadlineMs - now())));
         try {
           const res = await send({
+            accountId: broadcast.account_id,
             phoneNumberId: config.phone_number_id,
             accessToken,
             to: phone,

@@ -6,6 +6,7 @@ const h = vi.hoisted(() => ({
   downloadContentType: 'image/jpeg',
   metaMimeType: 'image/jpeg',
   rateLimitOk: true,
+  ownsMedia: true,
 }))
 
 vi.mock('next/server', () => ({
@@ -27,8 +28,12 @@ vi.mock('@/lib/supabase/server', () => ({
       const chain = {
         select: () => chain,
         eq: () => chain,
+        limit: () => chain,
         maybeSingle: async () => ({
-          data: table === 'profiles' && h.accountId ? { account_id: h.accountId } : null,
+          data: table === 'profiles' && h.accountId
+            ? { account_id: h.accountId, account_role: 'viewer' }
+            : table === 'accounts' ? { id: h.accountId, status: 'active' }
+              : table === 'messages' && h.ownsMedia ? { id: 'message' } : null,
         }),
         single: async () => ({
           data: table === 'whatsapp_config' ? { access_token: 'enc-token' } : null,
@@ -37,6 +42,14 @@ vi.mock('@/lib/supabase/server', () => ({
       }
       return chain
     },
+  }),
+}))
+
+vi.mock('@/lib/supabase/admin', () => ({
+  supabaseServiceRole: () => ({
+    from: () => ({ select: () => ({ eq: () => ({
+      single: async () => ({ data: { access_token: 'enc-token', phone_number_id: '123' }, error: null }),
+    }) }) }),
   }),
 }))
 
@@ -76,9 +89,15 @@ beforeEach(() => {
   h.downloadContentType = 'image/jpeg'
   h.metaMimeType = 'image/jpeg'
   h.rateLimitOk = true
+  h.ownsMedia = true
 })
 
 describe('GET /api/whatsapp/media/[mediaId]', () => {
+  it('does not resolve a media id absent from the caller account', async () => {
+    h.ownsMedia = false
+    expect((await call()).status).toBe(404)
+  })
+
   it('serves an image inline with the hardening headers', async () => {
     const res = await call()
     expect(res.status).toBe(200)

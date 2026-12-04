@@ -1,5 +1,6 @@
 "use client";
 
+import { useAuthCaptcha } from "@/components/auth/use-auth-captcha";
 import Image from "next/image";
 import { Suspense, useState } from "react";
 import { useSearchParams } from "next/navigation";
@@ -52,18 +53,22 @@ function LoginPageInner() {
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const captcha = useAuthCaptcha();
   const supabase = createClient();
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!captcha.ready) return;
     setError(null);
     setLoading(true);
 
     const { error } = await supabase.auth.signInWithPassword({
       email,
       password,
+      options: { captchaToken: captcha.token },
     });
 
+    captcha.reset();
     if (error) {
       setError(error.message);
       setLoading(false);
@@ -155,9 +160,10 @@ function LoginPageInner() {
               />
             </div>
 
+            {captcha.challenge}
             <Button
               type="submit"
-              disabled={loading}
+              disabled={loading || !captcha.ready}
               className="mt-2 h-10 w-full bg-primary text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
             >
               {loading ? t('signingIn') : t('signIn')}

@@ -1,5 +1,6 @@
 'use client';
 
+import { useAuthCaptcha } from "@/components/auth/use-auth-captcha";
 import { useState } from 'react';
 import { toast } from 'sonner';
 import { Loader2, KeyRound } from 'lucide-react';
@@ -23,6 +24,7 @@ const MIN_PASSWORD = 8;
 export function PasswordForm() {
   const t = useTranslations('Settings.profile');
   const { profile } = useAuth();
+  const captcha = useAuthCaptcha();
   const supabase = createClient();
 
   const [current, setCurrent] = useState('');
@@ -33,6 +35,7 @@ export function PasswordForm() {
 
   const onSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!captcha.ready) return;
     if (!profile?.email) {
       toast.error(t('cannotChangeNoEmail'));
       return;
@@ -56,7 +59,9 @@ export function PasswordForm() {
       const { error: signInError } = await supabase.auth.signInWithPassword({
         email: profile.email,
         password: current,
+        options: { captchaToken: captcha.token },
       });
+      captcha.reset();
       if (signInError) {
         toast.error(t('currentPasswordIncorrect'));
         return;
@@ -151,9 +156,10 @@ export function PasswordForm() {
           )}
 
           <div className="flex justify-end">
+            {captcha.challenge}
             <Button
               type="submit"
-              disabled={saving || !current || !next || !confirm}
+              disabled={saving || !captcha.ready || !current || !next || !confirm}
             >
               {saving ? (
                 <>

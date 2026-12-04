@@ -1,5 +1,6 @@
 "use client";
 
+import { useAuthCaptcha } from "@/components/auth/use-auth-captcha";
 import Image from "next/image";
 import { Suspense, useState } from "react";
 import Link from "next/link";
@@ -45,10 +46,12 @@ function SignupPageInner() {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [success, setSuccess] = useState(false);
+  const captcha = useAuthCaptcha();
   const supabase = createClient();
 
   const handleSignup = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!captcha.ready) return;
     setError(null);
 
     if (password !== confirmPassword) {
@@ -82,6 +85,7 @@ function SignupPageInner() {
       email,
       password,
       options: {
+        captchaToken: captcha.token,
         data: {
           full_name: fullName,
         },
@@ -89,6 +93,7 @@ function SignupPageInner() {
       },
     });
 
+    captcha.reset();
     if (error) {
       setError(error.message);
       setLoading(false);
@@ -226,9 +231,10 @@ function SignupPageInner() {
               />
             </div>
 
+            {captcha.challenge}
             <Button
               type="submit"
-              disabled={loading}
+              disabled={loading || !captcha.ready}
               className="mt-2 h-10 w-full bg-primary text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
             >
               {loading ? t("creating") : t("submit")}

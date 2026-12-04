@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+vi.mock('@/lib/supabase/admin', () => ({ supabaseServiceRole: () => {} }))
+
 const h = vi.hoisted(() => ({
   docs: [] as { id: string; content: string }[],
   corrupt: false,

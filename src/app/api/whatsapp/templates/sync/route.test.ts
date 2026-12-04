@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+vi.mock('@/lib/supabase/admin', () => ({ supabaseServiceRole: () => makeSupabase() }))
+
 // Syncing from Meta must not drop a template's stored send-time media
 // link, and must copy the approved sample for a media template that has
 // none (template-header-media.ts).

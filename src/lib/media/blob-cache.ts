@@ -1,3 +1,5 @@
+import { browserMediaUrl } from "@/lib/storage/media-reference";
+
 /**
  * Shared loader for chat-media bytes.
  *
@@ -89,7 +91,7 @@ export async function loadMediaBlob(
   fetchImpl: MediaFetch = defaultFetch,
 ): Promise<Blob> {
   if (!isProxiedMediaUrl(url)) {
-    const res = await fetchImpl(url);
+    const res = await fetchImpl(browserMediaUrl(url));
     if (!res.ok) throw new MediaResponseError(res.status);
     return res.blob();
   }
@@ -106,7 +108,7 @@ export async function loadMediaBlob(
   if (pending) return pending;
 
   const load = (async () => {
-    const res = await fetchImpl(url);
+    const res = await fetchImpl(browserMediaUrl(url));
     if (!res.ok) throw new MediaResponseError(res.status);
     const blob = await res.blob();
     remember(url, blob);

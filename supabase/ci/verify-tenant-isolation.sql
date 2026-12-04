@@ -33,7 +33,7 @@ BEGIN
   -- what allows or denies each statement, not a missing GRANT.
   v_step := 'setup: mirror hosted Data API grants';
   GRANT SELECT, INSERT, UPDATE, DELETE
-    ON public.accounts, public.profiles, public.contacts, public.whatsapp_config,
+    ON public.accounts, public.profiles, public.contacts, public.conversations,
        public.message_templates, public.broadcasts
     TO authenticated;
   v_step := 'setup: create auth users';
@@ -90,8 +90,13 @@ BEGIN
   SELECT count(*) INTO v_n FROM public.contacts WHERE account_id = v_acc_b;
   IF v_n <> 0 THEN RAISE EXCEPTION 'college A can read college B contacts'; END IF;
 
-  SELECT count(*) INTO v_n FROM public.whatsapp_config;
+  SELECT count(id) INTO v_n FROM public.whatsapp_config;
   IF v_n <> 1 THEN RAISE EXCEPTION 'college A should see exactly 1 WhatsApp config, saw %', v_n; END IF;
+  IF has_column_privilege('authenticated', 'public.whatsapp_config', 'access_token', 'SELECT')
+     OR has_column_privilege('authenticated', 'public.ai_configs', 'api_key', 'SELECT')
+     OR has_column_privilege('authenticated', 'public.webhook_endpoints', 'secret', 'SELECT') THEN
+    RAISE EXCEPTION 'a client role can read an integration credential';
+  END IF;
   SELECT count(*) INTO v_n FROM public.message_templates;
   IF v_n <> 1 THEN RAISE EXCEPTION 'college A should see exactly 1 template, saw %', v_n; END IF;
   SELECT count(*) INTO v_n FROM public.broadcasts;
@@ -115,6 +120,23 @@ BEGIN
   EXCEPTION WHEN insufficient_privilege THEN v_blocked := true;
   END;
   IF NOT v_blocked THEN RAISE EXCEPTION 'college A inserted a contact into college B'; END IF;
+
+  v_step := 'as A: reject foreign conversation relationships';
+  v_blocked := false;
+  BEGIN
+    INSERT INTO public.conversations (user_id, account_id, contact_id)
+    VALUES (v_a, v_acc_a, v_contact_b);
+  EXCEPTION WHEN foreign_key_violation THEN v_blocked := true;
+  END;
+  IF NOT v_blocked THEN RAISE EXCEPTION 'conversation accepted a foreign contact'; END IF;
+
+  v_blocked := false;
+  BEGIN
+    INSERT INTO public.conversations (user_id, account_id, contact_id, assigned_agent_id)
+    SELECT v_a, v_acc_a, id, v_b FROM public.contacts WHERE account_id = v_acc_a;
+  EXCEPTION WHEN check_violation THEN v_blocked := true;
+  END;
+  IF NOT v_blocked THEN RAISE EXCEPTION 'conversation accepted a foreign assignee'; END IF;
 
   v_step := 'as A: change own status';
   v_blocked := false;
@@ -145,6 +167,20 @@ BEGIN
   END;
   IF NOT v_blocked THEN RAISE EXCEPTION 'college admin granted itself platform admin'; END IF;
 
+  EXECUTE 'RESET ROLE';
+
+  v_step := 'as pending applicant: read approval status and deny CRM writes';
+  PERFORM set_config('request.jwt.claims', json_build_object('sub', v_c, 'role', 'authenticated')::text, true);
+  EXECUTE 'SET LOCAL ROLE authenticated';
+  SELECT status INTO v_status FROM public.accounts WHERE id = v_acc_c;
+  IF v_status IS DISTINCT FROM 'pending' THEN RAISE EXCEPTION 'applicant cannot read own approval status'; END IF;
+  v_blocked := false;
+  BEGIN
+    INSERT INTO public.contacts (user_id, account_id, phone, name)
+    VALUES (v_c, v_acc_c, '+920000000003', 'Pending profile');
+  EXCEPTION WHEN insufficient_privilege THEN v_blocked := true;
+  END;
+  IF NOT v_blocked THEN RAISE EXCEPTION 'pending account can write CRM data'; END IF;
   EXECUTE 'RESET ROLE';
 
   -- ---------- act as college B (mirror check) ----------

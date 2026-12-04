@@ -1,3 +1,4 @@
+import { supabaseServiceRole } from '@/lib/supabase/admin'
 import { NextResponse } from 'next/server'
 import {
   ForbiddenError,
@@ -143,7 +144,7 @@ export async function POST() {
     const limit = checkRateLimit(`whatsapp-admin:${userId}`, RATE_LIMITS.whatsappAdmin)
     if (!limit.success) return rateLimitResponse(limit)
 
-    const { data: config, error: configError } = await supabase
+    const { data: config, error: configError } = await supabaseServiceRole()
       .from('whatsapp_config')
       .select('*')
       .eq('account_id', accountId)

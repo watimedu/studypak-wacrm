@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+vi.mock('@/lib/supabase/admin', () => ({ supabaseServiceRole: () => makeSupabaseMock() }))
+
 const updates: Record<string, unknown>[] = []
 let storedConfig: Record<string, unknown> = {}
 
@@ -14,8 +16,8 @@ function makeSupabaseMock() {
     })
     b.maybeSingle = vi.fn(async () =>
       table === 'profiles'
-        ? { data: { account_id: 'acct-1' }, error: null }
-        : { data: storedConfig, error: null },
+        ? { data: { account_id: 'acct-1', account_role: 'admin' }, error: null }
+        : { data: table === 'accounts' ? { id: 'acct-1', status: 'active' } : storedConfig, error: null },
     )
     b.then = (resolve: (v: unknown) => unknown) => resolve({ data: null, error: null })
     return b

@@ -1,5 +1,6 @@
+import { supabaseServiceRole } from '@/lib/supabase/admin'
 import { NextResponse } from 'next/server'
-import { createClient } from '@/lib/supabase/server'
+import { requireRole, toErrorResponse } from '@/lib/auth/account'
 import { decrypt } from '@/lib/whatsapp/encryption'
 import {
   getSubscribedApps,
@@ -38,36 +39,13 @@ const t = getT('Api')
  * what the UI badges on.
  */
 export async function GET() {
-  const supabase = await createClient()
-  const {
-    data: { user },
-    error: authError,
-  } = await supabase.auth.getUser()
-  if (authError || !user) {
-    return NextResponse.json({ error: t('common.unauthorized') }, { status: 401 })
-  }
-
-  const limit = checkRateLimit(`whatsapp-admin:${user.id}`, RATE_LIMITS.whatsappAdmin)
+  const ctx = await requireRole('viewer').catch(toErrorResponse)
+  if (ctx instanceof Response) return ctx
+  const { accountId, role, userId } = ctx
+  const limit = checkRateLimit(`whatsapp-admin:${userId}`, RATE_LIMITS.whatsappAdmin)
   if (!limit.success) return rateLimitResponse(limit)
 
-  // whatsapp_config is one-row-per-account post-017. Resolve the
-  // caller's account_id so a teammate who joined an existing account
-  // sees the same registration state as the admin who set it up.
-  const { data: profile } = await supabase
-    .from('profiles')
-    .select('account_id')
-    .eq('user_id', user.id)
-    .maybeSingle()
-  const accountId = profile?.account_id as string | undefined
-  if (!accountId) {
-    return NextResponse.json({
-      live: false,
-      checks: { config_exists: false },
-      message: t('common.profileNotLinked'),
-    })
-  }
-
-  const { data: config } = await supabase
+  const { data: config } = await supabaseServiceRole()
     .from('whatsapp_config')
     .select('*')
     .eq('account_id', accountId)
@@ -157,9 +135,9 @@ export async function GET() {
   // 3. Registered on Meta's side but never stamped locally: stamp it, so
   // the "Not registered" warning stops showing for a number that works.
   let registeredAt: string | null = config.registered_at ?? null
-  if (!checks.locally_marked_registered && onCloudApi && checks.waba_subscribed_to_app) {
+  if ((role === 'owner' || role === 'admin') && !checks.locally_marked_registered && onCloudApi && checks.waba_subscribed_to_app) {
     registeredAt = new Date().toISOString()
-    const { error: stampError } = await supabase
+    const { error: stampError } = await supabaseServiceRole()
       .from('whatsapp_config')
       .update({ registered_at: registeredAt, last_registration_error: null })
       .eq('account_id', accountId)

@@ -1,5 +1,6 @@
 "use client";
 
+import { browserMediaUrl } from "@/lib/storage/media-reference";
 import { useCallback, useEffect, useState } from "react";
 import { format } from "date-fns";
 import {
@@ -148,7 +149,7 @@ export function MediaLightbox({
               />
             )}
             <a
-              href={item.url}
+              href={browserMediaUrl(item.url)}
               target="_blank"
               rel="noopener noreferrer"
               aria-label={t("openOriginal")}
@@ -177,7 +178,7 @@ export function MediaLightbox({
           ) : (
             <video
               // Plain URL, never a blob — the player should stream.
-              src={item.url}
+              src={browserMediaUrl(item.url)}
               controls
               preload="metadata"
               className={cn(MEDIA_MAX_HEIGHT, "max-w-full rounded-lg")}

@@ -1,5 +1,6 @@
 "use client";
 
+import { browserMediaUrl } from "@/lib/storage/media-reference";
 import { useState, useEffect, useCallback } from "react";
 import { createClient } from "@/lib/supabase/client";
 import { useAuth } from "@/hooks/use-auth";
@@ -143,7 +144,7 @@ export function ContactSidebar({ contact }: ContactSidebarProps) {
             <div className="flex h-16 w-16 items-center justify-center rounded-full bg-muted text-lg font-semibold text-foreground">
               {contact.avatar_url ? (
                 <img
-                  src={contact.avatar_url}
+                  src={browserMediaUrl(contact.avatar_url)}
                   alt={displayName}
                   className="h-16 w-16 rounded-full object-cover"
                 />
