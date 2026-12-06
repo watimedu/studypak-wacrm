@@ -110,6 +110,11 @@ export interface DrainResult {
   finished: boolean;
 }
 
+interface WorkerPlan {
+  broadcastIds: string[];
+  blockedQuotas: { accountId: string; used: number; cap: number; remaining: number }[];
+}
+
 interface QueueRow {
   id: string;
   attempt_count: number | null;
@@ -431,32 +436,24 @@ export async function runQueueTick(
   db: SupabaseClient,
   deadlineMs: number,
   deps: QueueDeps = {},
-): Promise<DrainResult[]> {
-  if (isSendingPaused()) return [];
-  const now = deps.now ?? Date.now;
-  // Only due work: campaigns scheduled for later stay out of the scan,
-  // so a long list of them can't fill the batch ahead of due ones.
-  const { data, error } = await db
-    .from('broadcasts')
-    .select('id, status, scheduled_at')
-    .in('status', ['sending', 'scheduled'])
-    .or(`status.eq.sending,scheduled_at.is.null,scheduled_at.lte.${new Date(now()).toISOString()}`)
-    .order('updated_at', { ascending: true })
-    .limit(25);
-  if (error) throw new Error(`queue scan failed: ${error.message}`);
-
+): Promise<{ results: DrainResult[]; blockedQuotas: WorkerPlan['blockedQuotas'] }> {
   const results: DrainResult[] = [];
+  if (isSendingPaused()) return { results, blockedQuotas: [] };
+  const now = deps.now ?? Date.now;
+  const { data, error } = await db.rpc('get_broadcast_worker_plan', { p_default_cap: getDailyMessageCap() });
+  if (error) throw new Error(`queue scan failed: ${error.message}`);
+  const { broadcastIds, blockedQuotas } = data as WorkerPlan;
+
   let remainingBatch = QUEUE_BATCH_SIZE;
-  for (const b of (data ?? []) as { id: string; status: string; scheduled_at: string | null }[]) {
+  for (const broadcastId of broadcastIds) {
     if (now() >= deadlineMs || remainingBatch === 0) break;
-    if (b.status === 'scheduled' && b.scheduled_at && Date.parse(b.scheduled_at) > now()) continue;
     try {
-      const result = await drainBroadcast(db, b.id, deadlineMs, { ...deps, batchSize: remainingBatch });
+      const result = await drainBroadcast(db, broadcastId, deadlineMs, { ...deps, batchSize: remainingBatch });
       results.push(result);
       remainingBatch -= result.claimed;
     } catch (err) {
-      console.error(`[broadcast-queue] drain ${b.id} failed:`, err);
+      console.error(`[broadcast-queue] drain ${broadcastId} failed:`, err);
     }
   }
-  return results;
+  return { results, blockedQuotas };
 }

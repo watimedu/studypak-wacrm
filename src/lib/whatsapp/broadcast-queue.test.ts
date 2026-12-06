@@ -35,6 +35,13 @@ function fakeDb(tables: Record<string, Row[]>) {
   }
   const db = {
     rpc(name: string, args: Record<string, unknown>) {
+      if (name === 'get_broadcast_worker_plan') {
+        const broadcastIds = (tables.broadcasts ?? [])
+          .filter((row) => row.status === 'sending' || (row.status === 'scheduled' &&
+            (row.scheduled_at == null || Date.parse(String(row.scheduled_at)) <= now())))
+          .sort((a, b) => cmp(a.updated_at, b.updated_at)).slice(0, 25).map((row) => row.id);
+        return Promise.resolve({ data: { broadcastIds, blockedQuotas: [] }, error: null });
+      }
       if (name === 'claim_whatsapp_batch') {
         const used = new Set((tables.whatsapp_queue_daily_usage ?? [])
           .filter((row) => Date.parse(String(row.used_at)) > now() - 86_400_000)
@@ -369,7 +376,7 @@ describe('runQueueTick', () => {
     tables.broadcasts.push({ ...tables.broadcasts[0], id: 'b2' });
     for (const row of tables.broadcast_recipients.slice(10)) row.broadcast_id = 'b2';
     const send = vi.fn(async () => ({ messageId: 'w' }));
-    const results = await runQueueTick(db, T0 + 50_000, { send, sleep, now });
+    const { results } = await runQueueTick(db, T0 + 50_000, { send, sleep, now });
     expect(results.map((result) => result.claimed)).toEqual([10, 5]);
     expect(send).toHaveBeenCalledTimes(15);
   });
@@ -379,11 +386,11 @@ describe('runQueueTick', () => {
     tables.broadcasts[0].status = 'scheduled';
     tables.broadcasts[0].scheduled_at = new Date(T0 + 3_600_000).toISOString();
     const send = vi.fn(async () => ({ messageId: 'w' }));
-    expect(await runQueueTick(db, T0 + 50_000, { send, sleep, now })).toEqual([]);
+    expect((await runQueueTick(db, T0 + 50_000, { send, sleep, now })).results).toEqual([]);
     expect(send).not.toHaveBeenCalled();
 
     tables.broadcasts[0].scheduled_at = new Date(T0 - 1).toISOString();
-    const [res] = await runQueueTick(db, T0 + 50_000, { send, sleep, now });
+    const { results: [res] } = await runQueueTick(db, T0 + 50_000, { send, sleep, now });
     expect(res).toMatchObject({ sent: 1, finished: true });
     expect(tables.broadcasts[0].status).toBe('sent');
   });
@@ -400,7 +407,7 @@ describe('runQueueTick', () => {
       });
     }
     const send = vi.fn(async () => ({ messageId: 'w' }));
-    const results = await runQueueTick(db, T0 + 50_000, { send, sleep, now });
+    const { results } = await runQueueTick(db, T0 + 50_000, { send, sleep, now });
     expect(results.map((r) => r.broadcastId)).toEqual(['b1']);
     expect(tables.broadcasts[0].status).toBe('sent');
   });

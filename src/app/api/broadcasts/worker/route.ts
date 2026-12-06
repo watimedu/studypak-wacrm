@@ -55,17 +55,22 @@ export async function GET(request: Request) {
 
   try {
     const db = supabaseServiceRole();
-    const deadline = Date.now() + TICK_BUDGET_MS;
+    const startedAt = new Date();
+    const deadline = startedAt.getTime() + TICK_BUDGET_MS;
     await refreshWhatsAppPortfolioQuotas(db).catch(() => {
       console.error('[broadcast worker] WhatsApp portfolio verification failed');
     });
-    const [results] = await Promise.all([
+    const [{ results, blockedQuotas }] = await Promise.all([
       runQueueTick(db, deadline),
-      pruneExpiredPendingMessageStatuses(db),
+      // Reads already ignore expired statuses. Physical cleanup can run hourly.
+      startedAt.getUTCMinutes() === 0 ? pruneExpiredPendingMessageStatuses(db) : undefined,
     ]);
     const worked = results.filter((r) => !r.skipped);
     const activeAccounts = [...new Set(worked.flatMap((r) => r.accountId && r.remaining > 0 ? [r.accountId] : []))];
-    const quotas = await Promise.all(activeAccounts.map((id) => getWhatsAppDailyUsage(db, id)));
+    const quotas = [
+      ...blockedQuotas.filter((quota) => !activeAccounts.includes(quota.accountId)),
+      ...await Promise.all(activeAccounts.map((id) => getWhatsAppDailyUsage(db, id))),
+    ];
     const dailyCapReached = quotas.length > 0 && quotas.every((quota) => quota.remaining === 0);
     const claimedWork = worked.some((r) => r.claimed > 0);
     return NextResponse.json({

@@ -37,7 +37,7 @@ beforeEach(() => {
   delete process.env.AUTOMATION_CRON_SECRET;
   delete process.env.CRON_SECRET;
   h.runQueueTick.mockReset();
-  h.runQueueTick.mockResolvedValue([]);
+  h.runQueueTick.mockResolvedValue({ results: [], blockedQuotas: [] });
   h.verifyGithubActionsToken.mockReset();
   h.verifyGithubActionsToken.mockResolvedValue(false);
   h.pruneExpiredPendingMessageStatuses.mockReset();
@@ -46,6 +46,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   if (originalAutomationSecret === undefined) delete process.env.AUTOMATION_CRON_SECRET;
   else process.env.AUTOMATION_CRON_SECRET = originalAutomationSecret;
   if (originalCronSecret === undefined) delete process.env.CRON_SECRET;
@@ -82,6 +83,19 @@ describe('GET /api/broadcasts/worker authentication', () => {
     expect(response.status).toBe(200);
     expect(h.verifyGithubActionsToken).toHaveBeenCalledWith('github-oidc-token');
     expect(h.runQueueTick).toHaveBeenCalledOnce();
+  });
+
+  it('prunes expired statuses on the hourly tick while checking the queue every minute', async () => {
+    process.env.CRON_SECRET = 'vercel-secret';
+    vi.useFakeTimers();
+    const request = new Request('http://x', { headers: { authorization: 'Bearer vercel-secret' } });
+
+    vi.setSystemTime(new Date('2026-12-06T15:00:30Z'));
+    await GET(request);
+    vi.setSystemTime(new Date('2026-12-06T15:01:30Z'));
+    await GET(request);
+
+    expect(h.runQueueTick).toHaveBeenCalledTimes(2);
     expect(h.pruneExpiredPendingMessageStatuses).toHaveBeenCalledExactlyOnceWith({ service: true });
   });
 
@@ -102,12 +116,14 @@ describe('GET /api/broadcasts/worker authentication', () => {
 
   it('reports that quota is full when a tick cannot claim work', async () => {
     process.env.CRON_SECRET = 'vercel-secret';
-    h.runQueueTick.mockResolvedValue([{ accountId: 'account-a', sent: 0, claimed: 0, failed: 0, retrying: 0, recoveredInterrupted: 0, remaining: 12 }]);
-    h.getWhatsAppDailyUsage.mockResolvedValue({ used: 240, cap: 240, remaining: 0 });
+    h.runQueueTick.mockResolvedValue({
+      results: [], blockedQuotas: [{ accountId: 'account-a', used: 240, cap: 240, remaining: 0 }],
+    });
     const response = await GET(new Request('http://x', {
       headers: { authorization: 'Bearer vercel-secret' },
     }));
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toMatchObject({ dailyCapReached: true, used24h: 240, dailyCap: 240 });
+    expect(h.getWhatsAppDailyUsage).not.toHaveBeenCalled();
   });
 });

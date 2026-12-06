@@ -3,9 +3,6 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { decrypt } from '@/lib/whatsapp/encryption';
 import { parseMessagingLimit } from '@/lib/whatsapp/phone-health';
 
-const VERIFIED_REFRESH_MS = 6 * 60 * 60_000;
-const FAILED_REFRESH_MS = 10 * 60_000;
-
 interface Config {
   account_id: string;
   phone_number_id: string;
@@ -55,26 +52,14 @@ export async function readWhatsAppPortfolioQuota(config: Config, signal: AbortSi
 }
 
 export async function refreshWhatsAppPortfolioQuotas(db: SupabaseClient) {
-  const [configs, known] = await Promise.all([
-    db.from('whatsapp_config').select('account_id, phone_number_id, waba_id, access_token')
-      .eq('status', 'connected').not('waba_id', 'is', null),
-    db.from('whatsapp_portfolio_quotas')
-      .select('account_id, phone_number_id, waba_id, portfolio_id, meta_cap, discovered_at, checked_at'),
-  ]);
-  if (configs.error || known.error) throw new Error('Could not read WhatsApp portfolio configuration');
-  const cached = new Map((known.data ?? []).map((row) => [row.account_id, row]));
-  const now = Date.now();
-  const due = (configs.data ?? []).filter((config) => {
-    const row = cached.get(config.account_id);
-    if (!row || row.phone_number_id !== config.phone_number_id || row.waba_id !== config.waba_id) return true;
-    const verified = row.portfolio_id && row.meta_cap && row.discovered_at;
-    return (!verified || now - Date.parse(row.discovered_at) >= VERIFIED_REFRESH_MS)
-      && now - Date.parse(row.checked_at) >= FAILED_REFRESH_MS;
-  });
+  const { data, error } = await db.rpc('get_whatsapp_portfolio_configs_due');
+  if (error) throw new Error('Could not read WhatsApp portfolio configuration');
+  const due = (data ?? []) as Config[];
+  if (due.length === 0) return;
 
   const signal = AbortSignal.timeout(5_000);
   // A shared timeout keeps discovery within the scheduled worker's budget.
-  await Promise.all(due.slice(0, 12).map(async (config) => {
+  await Promise.all(due.map(async (config) => {
     const result = await readWhatsAppPortfolioQuota(config, signal).catch(() => null);
     const { error } = await db.rpc('record_whatsapp_portfolio_quota', {
       p_account_id: config.account_id, p_phone_number_id: config.phone_number_id, p_waba_id: config.waba_id,
