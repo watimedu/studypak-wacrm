@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   sync:
-    if: github.repository == 'watimedu/studypak-wacrm' && github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -30,10 +30,17 @@ jobs:
           GIT_TERMINAL_PROMPT: '0'
         run: |
           if [[ -z "$GH_TOKEN" ]]; then
-            echo '::notice::Set the CRM_SYNC_TOKEN Actions secret to activate repository sync.'
-            exit 0
+            echo '::error::Set CRM_SYNC_TOKEN in this repository with write access to all three CRM repositories, including workflow files.'
+            exit 1
           fi
           git config --local credential.https://github.com.helper '!gh auth git-credential'
           git config --local user.name 'github-actions[bot]'
           git config --local user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          bash .github/scripts/sync-crm-repositories.sh
+          for attempt in 1 2 3; do
+            result=0
+            bash .github/scripts/sync-crm-repositories.sh || result=$?
+            if (( result != 75 || attempt == 3 )); then
+              exit "$result"
+            fi
+            sleep "$((attempt * 5))"
+          done
