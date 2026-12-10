@@ -8,6 +8,11 @@ readonly -a worker_files=(
   .github/workflows/scheduled-broadcasts.yml
   src/lib/github-actions-oidc.ts
 )
+readonly target="${1:-}"
+case "$target" in
+  ""|studypak-wacrm|nipars-wacrm|srmc-wacrm) ;;
+  *) printf 'Unsupported CRM sync target: %s\n' "$target" >&2; exit 1 ;;
+esac
 declare -a heads=() urls=() updates=()
 
 scratch=$(mktemp -d)
@@ -82,6 +87,7 @@ done
 # Ordinary pushes reject concurrent updates. Ask the workflow to refetch and
 # reconcile again only if a branch actually advanced since this snapshot.
 for i in "${!heads[@]}"; do
+  if [[ -n "$target" && "${repositories[$i]}" != "$target" ]]; then continue; fi
   if [[ "${updates[$i]}" == "${heads[$i]}" ]]; then continue; fi
   if ! git push "${urls[$i]}" "${updates[$i]}:refs/heads/main"; then
     remote=$(git ls-remote "${urls[$i]}" refs/heads/main)
