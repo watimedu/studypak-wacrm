@@ -3,6 +3,7 @@ set -euo pipefail
 
 : "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:?GitHub OIDC token request token is missing}"
 : "${ACTIONS_ID_TOKEN_REQUEST_URL:?GitHub OIDC token request URL is missing}"
+BROADCAST_WORKER_URL="${BROADCAST_WORKER_URL:-https://studypak.vercel.app/api/broadcasts/worker}"
 
 token="$({
   curl --fail --silent --show-error \
@@ -14,8 +15,8 @@ token="$({
 test -n "${token}" && test "${token}" != "null"
 
 curl --fail-with-body --silent --show-error \
+  --proto '=https' \
   --retry 2 --retry-connrefused --retry-max-time 135 --connect-timeout 10 \
   --max-time 110 \
   --header "Authorization: Bearer ${token}" \
-  https://studypak.vercel.app/api/broadcasts/worker
-
+  "${BROADCAST_WORKER_URL}"
